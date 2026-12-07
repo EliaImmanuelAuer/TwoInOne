@@ -80,27 +80,36 @@ Let a = 128, let g be the inverse CDF of the standard Gaussian, and let f(i, j) 
 
 ### Sharpness of the initialization
 
-[analysis/sharpness_init.py](analysis/sharpness_init.py) scores the untrained model for a = 2^b, b = 7…20, on the 16,384 fixed test samples (normalized model, 31b32f3). The chart's y-axis is logarithmic. As a reference it uses the own-centre MSE, the MSE of replacing every sample by its own cell's centre: 0.010364 on these samples, 0.009820 in exact theory.
+[analysis/sharpness_init.py](analysis/sharpness_init.py) scores the untrained model for a = 2^b, b = 7…40, on the 16,384 fixed test samples (normalized model, 31b32f3).
+- **Reference:** the own-centre MSE, the MSE of replacing every sample by its own cell's centre: 0.010364 on these samples, 0.009820 in exact theory.
+- **Precision:** the model runs on the GPU, and its reconstructions are scored in float64 on the CPU, so the small differences to the reference aren't lost in float32 sums.
+- **Chart:** all six measures share one logarithmic y-axis.
 
-![Test MSE, factor to the own-centre MSE and share of wrong codes against b](comparisons/sharpness_init.png)
+![Six measures of the untrained model against b](comparisons/sharpness_init.png)
 
-| b | a | Test MSE | Factor to own-centre MSE | 1 − code in its cell |
-|---|---|---|---|---|
-| 7 | 128 (default) | 0.4366 | 42.1 | 58.4% |
-| 8 | 256 | 0.2317 | 22.4 | 29.4% |
-| 10 | 1,024 | 0.0695 | 6.71 | 7.1% |
-| 12 | 4,096 | 0.0239 | 2.31 | 1.9% |
-| 14 | 16,384 | 0.0124 | 1.19 | 0.51% |
-| 16 | 65,536 | 0.0114 | 1.10 | 0.15% |
-| 20 | 1,048,576 | 0.0107 | 1.03 | 0.018% (3 samples) |
+| b | a | Test MSE | Test MSE − own-centre MSE | Factor | Factor − 1 | 1 − code in its cell |
+|---|---|---|---|---|---|---|
+| 7 | 128 (default) | 0.4366 | 0.426 | 42.1 | 41.1 | 58.4% |
+| 10 | 1,024 | 0.0695 | 0.0592 | 6.71 | 5.71 | 7.1% |
+| 13 | 8,192 | 0.0161 | 0.00574 | 1.55 | 0.554 | 0.92% |
+| 16 | 65,536 | 0.0114 | 0.00103 | 1.099 | 0.0993 | 0.15% |
+| 20 | 1,048,576 | 0.01071 | 3.42e-4 | 1.033 | 0.0330 | 0.018% (3 samples) |
+| 23 | 8,388,608 | 0.010365 | 1.31e-6 | 1.000127 | 1.27e-4 | 1 sample |
+| 24–40 | ≥ 16,777,216 | 0.010364 | 8.08e-10 | 1.00000008 | 7.79e-8 | 0 |
 
-All values are in [comparisons/sharpness_init.csv](comparisons/sharpness_init.csv).
+All values, including ln(factor), are in [comparisons/sharpness_init.csv](comparisons/sharpness_init.csv).
 
-- **The share of wrong codes halves with every step of b.** A sample gets a wrong code only in a band around a cell edge whose width is about 1/a.
-- **The MSE follows** until about b = 13. From b = 14 on it is within 20% of the own-centre MSE, and at b = 20 within 3.3%.
+- **The share of wrong codes halves with every step of b** up to b = 20. A sample gets a wrong code only in a band around a cell edge whose width is about 1/a.
+- **The other measures follow.** The test MSE is within 20% of the own-centre MSE from b = 14 on and within 3.3% at b = 20. The difference to the own-centre MSE and factor − 1 fall like the wrong share.
+- **At b = 21 and 22 the values jump** (factor − 1 = 0.0136, then 0.0296). With only 2 wrong samples each, the result depends on which samples are wrong and how far their codes land.
+- **From b = 24 on no test sample gets a wrong code,** and all measures are constant up to b = 40.
+  - The remaining difference to the own-centre MSE is 8.0765e-10. Replacing the exact centres by their float32-rounded values raises the own-centre MSE by exactly that amount.
+  - So from b = 24 on the untrained model *is* the own-centre assignment, up to float32 rounding of the centres.
+  - The soft band (about 1/a wide) is then narrower than the float32 spacing of the inputs, which is about 1.2e-7 near 1.
+- **ln(factor) and factor − 1 coincide** once the factor is close to 1, since ln(1 + x) ≈ x. ln(factor) is drawn dashed so both stay visible. At b = 7 they differ: ln 42.1 = 3.74 against 41.1.
 - **The reconstruction share equals the code share** to within 0.03 percentage points at every b, so all remaining error comes from the encoder's soft edges.
-- **Float32 is not a limit here.** Since a = 2^b, multiplying by a is exact in float32. The largest rounding error left, in the decoder's −a(c − k), is about 6e-5 in code units even at b = 20.
-- **Training is untested at larger a.** Each parameter's effect is then confined to a narrower band, so sensitivities grow and fewer samples per step fall into a band.
+- **Float32 doesn't break anything up to b = 40.** Since a = 2^b, multiplying by a is exact in float32, and no NaN occurs.
+- **Training is untested at larger a.** Each parameter's effect is then confined to a narrower band, so sensitivities grow and fewer samples per step fall into a band. Beyond b ≈ 24 the steps are effectively hard, and their gradients are 0 almost everywhere.
 
 ## Training
 
