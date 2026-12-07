@@ -16,7 +16,20 @@ the first axis.
 
 There is no clamping: exp can overflow and 1/z can divide by zero.
 
-The initialization is not specified yet: every parameter starts as NaN, so the outputs are NaN until it is set.
+Initialization (AutoEncoder), with a = SHARPNESS = 128, g the inverse CDF of the standard Gaussian, and
+f(i, j) = 32 i + j the lexicographic ordering of the 32 x 32 grid:
+
+    1.1  (x, y) -> (-a (x - g(i/32)), -a (g((i+1)/32) - x), -a (y - g(j/32)), -a (g((j+1)/32) - y)) at (i, j)
+    1.3  z -> z + 1
+    1.6  sum_{i,j} z_{i,j} (f(i, j) + 1/2)
+    2.1  c -> (-a (c - k), -a ((k+1) - c)) at k
+    2.3  z -> z + 1
+    2.6  sum_k z_k g((f^{-1}(k) + 1/2) / 32), with g applied to i and j separately: output 1 from i, output 2 from j
+
+After exp, +1 and 1/z, each value is a logistic step, so the encoder's product at (i, j) is a soft indicator of the
+cell [g(i/32), g((i+1)/32)] x [g(j/32), g((j+1)/32)] and the encoder outputs about f(i, j) + 1/2; the decoder's
+product at k is a soft indicator of (k, k+1). Steps 1.6 and 2.6 have bias 0. Since g(0) = -inf and g(1) = +inf, the
+biases of step 1.1 for i or j at the edge of the grid are -inf; those factors are then exactly 1.
 """
 
 import math
@@ -28,6 +41,7 @@ ENCODER_FACTORS = 4  # values multiplied together per position in step 1.5
 ENCODER_POSITIONS = (32, 32)
 DECODER_FACTORS = 2  # values multiplied together per position in step 2.5
 DECODER_POSITIONS = (1024,)
+SHARPNESS = 128.0  # a in the initialization
 
 
 class ExpReciprocalProduct(nn.Module):
@@ -44,7 +58,7 @@ class ExpReciprocalProduct(nn.Module):
         self.outer = nn.Linear(size, out_features)  # x.6
         with torch.no_grad():
             for param in self.parameters():
-                param.fill_(float("nan"))  # placeholder until the initialization is specified
+                param.fill_(float("nan"))  # placeholder; AutoEncoder sets the initialization
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         """x: (batch, in_features) -> (batch, out_features)."""
@@ -58,13 +72,67 @@ class ExpReciprocalProduct(nn.Module):
         return self.outer(product.flatten(1))  # x.6
 
 
+def gaussian_quantile(p: torch.Tensor) -> torch.Tensor:
+    """g: inverse CDF of the standard Gaussian; g(0) = -inf, g(1) = +inf."""
+    return torch.special.ndtri(p)
+
+
+@torch.no_grad()
+def init_encoder(net: ExpReciprocalProduct, a: float = SHARPNESS) -> None:
+    """Steps 1.1, 1.3 and 1.6 as in the module docstring (computed in float64, stored in the parameters' dtype)."""
+    n, n_j = ENCODER_POSITIONS
+    assert n == n_j and net.shape == (4, n, n)
+    edges = gaussian_quantile(torch.arange(n + 1, dtype=torch.float64) / n)  # g(0/n), ..., g(n/n)
+    lower, upper = edges[:-1], edges[1:]
+    weight = torch.zeros(4, n, n, 2, dtype=torch.float64)
+    bias = torch.zeros(4, n, n, dtype=torch.float64)
+    weight[0, ..., 0] = -a  # -a (x - g(i/n))
+    bias[0] = (a * lower).view(n, 1)
+    weight[1, ..., 0] = a  # -a (g((i+1)/n) - x)
+    bias[1] = (-a * upper).view(n, 1)
+    weight[2, ..., 1] = -a  # -a (y - g(j/n))
+    bias[2] = (a * lower).view(1, n)
+    weight[3, ..., 1] = a  # -a (g((j+1)/n) - y)
+    bias[3] = (-a * upper).view(1, n)
+    net.inner.weight.copy_(weight.view(-1, 2))
+    net.inner.bias.copy_(bias.view(-1))
+    net.scale.fill_(1.0)
+    net.shift.fill_(1.0)
+    net.outer.weight.copy_((torch.arange(n * n, dtype=torch.float64) + 0.5).view(1, -1))  # f(i, j) + 1/2
+    net.outer.bias.zero_()
+
+
+@torch.no_grad()
+def init_decoder(net: ExpReciprocalProduct, a: float = SHARPNESS) -> None:
+    """Steps 2.1, 2.3 and 2.6 as in the module docstring (computed in float64, stored in the parameters' dtype)."""
+    n = ENCODER_POSITIONS[0]
+    (size,) = DECODER_POSITIONS
+    assert size == n * n and net.shape == (2, size)
+    k = torch.arange(size, dtype=torch.float64)
+    weight = torch.zeros(2, size, 1, dtype=torch.float64)
+    bias = torch.zeros(2, size, dtype=torch.float64)
+    weight[0, :, 0] = -a  # -a (c - k)
+    bias[0] = a * k
+    weight[1, :, 0] = a  # -a ((k+1) - c)
+    bias[1] = -a * (k + 1)
+    net.inner.weight.copy_(weight.view(-1, 1))
+    net.inner.bias.copy_(bias.view(-1))
+    net.scale.fill_(1.0)
+    net.shift.fill_(1.0)
+    i, j = torch.div(k, n, rounding_mode="floor"), torch.remainder(k, n)  # f^{-1}(k)
+    net.outer.weight.copy_(torch.stack([gaussian_quantile((i + 0.5) / n), gaussian_quantile((j + 0.5) / n)]))
+    net.outer.bias.zero_()
+
+
 class AutoEncoder(nn.Module):
-    """Encoder R^2 -> R and decoder R -> R^2."""
+    """Encoder R^2 -> R and decoder R -> R^2, initialized as in the module docstring."""
 
     def __init__(self):
         super().__init__()
         self.encoder = ExpReciprocalProduct(2, 1, ENCODER_FACTORS, ENCODER_POSITIONS)
         self.decoder = ExpReciprocalProduct(1, 2, DECODER_FACTORS, DECODER_POSITIONS)
+        init_encoder(self.encoder)
+        init_decoder(self.decoder)
 
     def encode(self, x: torch.Tensor) -> torch.Tensor:
         """x: (batch, 2) -> (batch, 1)."""
