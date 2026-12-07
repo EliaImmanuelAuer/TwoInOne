@@ -17,8 +17,38 @@ The encoder has 21,505 parameters, the decoder 10,242, together 31,747.
 
 - **Grouping in x.5:** x.5 multiplies the k values along the first axis. Because x.1 is fully connected and x.3 is pointwise, any other way of grouping the values would only relabel the units.
 - **No clamping:** exp can overflow (in float32 above about 88.7) and 1/z can divide by zero.
-- **Initialization:** not specified yet. Every parameter starts as NaN, so the model outputs NaN until the initialization is set.
-- **GPU:** the model runs on the GPU with torch-directml. On DirectML its forward pass agrees with a float64 reference to within 5e-7, and backward runs without falling back to the CPU.
+- **GPU:** the model runs on the GPU with torch-directml, without falling back to the CPU in forward or backward.
+
+## Initialization
+
+Let a = 128, let g be the inverse CDF of the standard Gaussian, and let f(i, j) = 32i + j be the lexicographic ordering of the 32×32 grid.
+
+| Step | Initialization |
+|---|---|
+| 1.1 | (x, y) ↦ (−a(x − g(i/32)), −a(g((i+1)/32) − x), −a(y − g(j/32)), −a(g((j+1)/32) − y)) at position (i, j) |
+| 1.3 | z ↦ z + 1 |
+| 1.6 | Σ_{i,j} z_{i,j} (f(i, j) + ½) |
+| 2.1 | c ↦ (−a(c − k), −a((k+1) − c)) at position k |
+| 2.3 | z ↦ z + 1 |
+| 2.6 | Σ_k z_k g((f⁻¹(k) + ½)/32), with g applied to i and j separately: the first output from i, the second from j |
+
+**What this does.** After exp, +1 and 1/z, every value is a logistic step 1/(1 + e^u). In the encoder, the product at (i, j) is then a soft indicator of the cell [g(i/32), g((i+1)/32)] × [g(j/32), g((j+1)/32)] of a grid of Gaussian quantiles, so the code is about f(i, j) + ½. In the decoder, the product at k is a soft indicator of (k, k+1), which maps the code back to the middle of the cell (in quantile terms).
+
+- **Infinite biases:** since g(0) = −∞ and g(1) = +∞, the biases of step 1.1 at the edge of the grid are −∞ (128 of the 4,096). Those factors are then exactly 1, with gradient exactly 0.
+- **Biases of 1.6 and 2.6:** these are 0.
+
+**Measured on DirectML** (`model.py` at 93dc29c; 200,000 samples from the standard Gaussian in R², seed 0):
+
+- **Parameters:** all match an element-by-element float64 construction from the formulas above, up to float32 rounding.
+- **Forward pass:** it agrees with a float64 reference to within 3.3e-4 on codes up to 1,024 (about 3e-7 relative). There is no NaN.
+- **Cell centres:** at the centres of the 1,024 cells, the code is within 0.045 of f(i, j) + ½ and the reconstruction is the centre to within 6e-8.
+- **Gaussian samples:** only 41.9% of the samples get a code within ½ of their cell's f(i, j) + ½, and 40.5% are reconstructed as the centre of their own cell.
+  - The steps are soft. Near the middle of the grid a cell is about 0.078 wide, so a = 128 gives a(width/2) ≈ 5.
+  - Near a cell edge, the code mixes the values of neighbouring cells, which differ by 1 in j and by 32 in i. The decoder then puts the sample into a different cell.
+  - The median distance between input and reconstruction is 0.158, and the largest is 6.36.
+- **Gradients:** all NaN at this initialization. Where step x.1 gives u above about 88.7, exp(u) overflows to ∞. The value 1/(∞ + 1) = 0 is still correct, but backward multiplies the gradient 0 by exp(u) = ∞, which gives NaN.
+  - With a = 128 nearly every unit is far outside its cell, so this happens almost everywhere.
+  - Backward on 4,096 samples gave NaN for every gradient of the encoder and for 2,044 of the 2,048 weights, biases and scales in steps 2.1 and 2.3 of the decoder. Training would not work as it stands.
 
 ## Requirements
 
