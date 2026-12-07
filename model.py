@@ -28,7 +28,7 @@ positions, so it never computes 0/0. A plain division would: at the initializati
 exactly 0 in float32 for codes <= -0.7 or >= 1024.7. The log needs s exp(u) + b > 0, i.e. it holds while scales and
 shifts are positive; otherwise the result is NaN.
 
-Initialization (AutoEncoder), with a = SHARPNESS = 128, g the inverse CDF of the standard Gaussian, and
+Initialization (AutoEncoder), with a = SHARPNESS = 2^24, g the inverse CDF of the standard Gaussian, and
 f(i, j) = 32 i + j the lexicographic ordering of the 32 x 32 grid:
 
     1.1  (x, y) -> (-a (x - g(i/32)), -a (g((i+1)/32) - x), -a (y - g(j/32)), -a (g((j+1)/32) - y)) at (i, j),
@@ -58,7 +58,9 @@ ENCODER_FACTORS = 4  # values multiplied together per position in step 1.5
 ENCODER_POSITIONS = (32, 32)
 DECODER_FACTORS = 2  # values multiplied together per position in step 2.5
 DECODER_POSITIONS = (1024,)
-SHARPNESS = 128.0  # a in the initialization
+# a in the initialization: 2^24, the smallest power of two at which none of train.py's 16,384 test samples gets a
+# wrong code (analysis/sharpness_init.py); powers of two keep a * x exact in float32. Was 128 before 2026-12-08.
+SHARPNESS = 2.0 ** 24
 
 
 class InsertZeros(torch.autograd.Function):
