@@ -166,7 +166,9 @@ The same 300-step probes as before the normalization (batch 256, fresh Gaussian 
 | SGD 1e-7, momentum 0.9 | 0.4366 / 41.6% | 0.4366 / 41.6% | 0.4366 / 41.6% | 0.4366 / 41.6% | 0.423 / 40.8% |
 
 - **Adam improves with the normalization.** The test MSE falls from the first steps, and the share of codes in their cell holds, at 1e-3 even rising slightly.
-- **SGD at 1e-7 now does nothing.** The step-1.3 shifts used to have the largest gradients; with the normalization their gradients are much smaller, and SGD's steps shrink with them.
+- **SGD at 1e-7 now does nothing.** SGD's steps are proportional to the gradients, and the normalization shrank the largest ones (16 batches of 256 at the initialization):
+  - step-1.3 shifts: mean |g| from 0.111 to 0.00095, max from 390 to 1.14;
+  - step-1.1 weights: mean |g| from 6.7e-3 to 1.3e-4.
 
 ## Requirements
 
