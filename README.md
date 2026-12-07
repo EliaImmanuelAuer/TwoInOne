@@ -2,24 +2,28 @@
 
 ## Model
 
-[model.py](model.py) defines an auto-encoder R² → R → R². The encoder and the decoder have the same six steps. They differ in their input and output sizes, in the grid S of positions (32×32 in the encoder, 1024 in the decoder) and in the number k of values per position (4 in the encoder, 2 in the decoder).
+[model.py](model.py) defines an auto-encoder R² → R → R². The encoder and the decoder have the same six steps. They differ in their input and output sizes, in the grid S of positions (32×32 in the encoder, 1024 in the decoder), in the number k of values per position (4 in the encoder, 2 in the decoder) and in the number C of constant zeros that x.2 inserts after exp (128 in the encoder, none in the decoder).
 
-| Step | Encoder (k = 4, S = 32×32) | Decoder (k = 2, S = 1024) | Operation | Parameters (encoder / decoder) |
+| Step | Encoder (k = 4, S = 32×32, C = 128) | Decoder (k = 2, S = 1024, C = 0) | Operation | Parameters (encoder / decoder) |
 |---|---|---|---|---|
-| x.1 | R² → R^{4×32×32} | R → R^{2×1024} | fully connected affine | 3 × 4×32×32 = 12,288 / 2 × 2×1024 = 4,096 |
-| x.2 | R^{4×32×32} → R^{4×32×32} | R^{2×1024} → R^{2×1024} | exp | 0 |
+| x.1 | R² → R^{4×32×32 − 128} | R → R^{2×1024} | fully connected affine | 3 × (4×32×32 − 128) = 11,904 / 2 × 2×1024 = 4,096 |
+| x.2 | R^{4×32×32 − 128} → R^{4×32×32} | R^{2×1024} → R^{2×1024} | exp, then the C constant zeros inserted | 0 |
 | x.3 | R^{4×32×32} → R^{4×32×32} | R^{2×1024} → R^{2×1024} | pointwise affine a·z + b | 2 × 4×32×32 = 8,192 / 2 × 2×1024 = 4,096 |
 | x.4 | R^{4×32×32} → R^{4×32×32} | R^{2×1024} → R^{2×1024} | 1/z | 0 |
 | x.5 | R^{4×32×32} → R^{32×32} | R^{2×1024} → R^{1024} | product of the k values at each position | 0 |
 | x.6 | R^{32×32} → R | R^{1024} → R² | fully connected affine | 32×32 + 1 = 1,025 / 2 × (1024 + 1) = 2,050 |
 
-The encoder has 21,505 parameters, the decoder 10,242, together 31,747.
+The encoder has 21,121 parameters, the decoder 10,242, together 31,363.
 
 - **Grouping in x.5:** x.5 multiplies the k values along the first axis. Because x.1 is fully connected and x.3 is pointwise, any other way of grouping the values would only relabel the units.
 - **Overflow-free form:** steps x.2 to x.4 together compute 1/(s·eᵘ + b), where s and b are the scale and shift of x.3. Where u > 0 the model uses the identical form e⁻ᵘ/(s + b·e⁻ᵘ), so exp never sees a positive argument and cannot overflow.
   - Plain exp overflows in float32 above about 88.7. The value 1/(∞ + b) = 0 is still right, but backward then computes 0 · ∞ = NaN.
   - The model picks the numerator and the denominator separately and divides once, so that a pole in the unused branch can't turn the gradient into NaN.
   - It takes −|u| with `where`, not `abs`, because `abs` has gradient 0 at u = 0.
+- **Constant zeros:** the encoder's 128 constant zeros are the values at the edge of the grid: value 1 at i = 0, value 2 at i = 31, value 3 at j = 0 and value 4 at j = 31 (counting the four values from 1). These are the values whose step-1.1 bias would be −∞ under the initialization below.
+  - x.1 produces only the other 3,968 values, in row-major order.
+  - x.3 stays complete. Its 128 scales at the constant zeros multiply 0, so they have no effect and their gradient is exactly 0. The shifts b there still matter, since the factor becomes 1/b.
+  - The zeros are inserted with a small autograd function whose backward is an `index_select`. Autograd's own backward of `index_select` is `index_add`, which DirectML runs on the CPU.
 - **No clamping:** apart from that rewrite nothing is clamped; 1/z can still divide by zero (if s·eᵘ + b = 0).
 - **GPU:** the model runs on the GPU with torch-directml, without falling back to the CPU in forward or backward.
 
@@ -29,7 +33,7 @@ Let a = 128, let g be the inverse CDF of the standard Gaussian, and let f(i, j) 
 
 | Step | Initialization |
 |---|---|
-| 1.1 | (x, y) ↦ (−a(x − g(i/32)), −a(g((i+1)/32) − x), −a(y − g(j/32)), −a(g((j+1)/32) − y)) at position (i, j) |
+| 1.1 | (x, y) ↦ (−a(x − g(i/32)), −a(g((i+1)/32) − x), −a(y − g(j/32)), −a(g((j+1)/32) − y)) at position (i, j), for the 3,968 values that aren't constant zeros |
 | 1.3 | z ↦ z + 1 |
 | 1.6 | Σ_{i,j} z_{i,j} (f(i, j) + ½) |
 | 2.1 | c ↦ (−a(c − k), −a((k+1) − c)) at position k |
@@ -38,10 +42,12 @@ Let a = 128, let g be the inverse CDF of the standard Gaussian, and let f(i, j) 
 
 **What this does.** After exp, +1 and 1/z, every value is a logistic step 1/(1 + e^u). In the encoder, the product at (i, j) is then a soft indicator of the cell [g(i/32), g((i+1)/32)] × [g(j/32), g((j+1)/32)] of a grid of Gaussian quantiles, so the code is about f(i, j) + ½. In the decoder, the product at k is a soft indicator of (k, k+1), which maps the code back to the middle of the cell (in quantile terms).
 
-- **Infinite biases:** since g(0) = −∞ and g(1) = +∞, the biases of step 1.1 at the edge of the grid are −∞ (128 of the 4,096). Those factors are then exactly 1, with gradient exactly 0.
+- **Edges of the grid:** since g(0) = −∞ and g(1) = +∞, the formula for step 1.1 would give a bias of −∞ to 128 of the 4,096 values, and exp of them would be 0. Those are exactly the constant zeros of step 1.2. Their factor is then 1/b = 1.
+  - Before c952ed9 they were stored as −∞ biases.
+  - The current model computes the same function: on DirectML its outputs and gradients are bit-identical to the last version with −∞ biases (8a450be).
 - **Biases of 1.6 and 2.6:** these are 0.
 
-**Measured on DirectML** (`model.py` at 8a450be; 200,000 samples from the standard Gaussian in R², seed 0):
+**Measured on DirectML** (`model.py` at c952ed9; 200,000 samples from the standard Gaussian in R², seed 0):
 
 - **Parameters:** all match an element-by-element float64 construction from the formulas above, up to float32 rounding.
 - **Forward pass:** it agrees with a float64 reference to within 3.3e-4 on codes up to 1,024 (about 3e-7 relative). There is no NaN.
