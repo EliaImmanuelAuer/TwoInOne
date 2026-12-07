@@ -78,6 +78,30 @@ Let a = 128, let g be the inverse CDF of the standard Gaussian, and let f(i, j) 
 - **Float32 precision:** on the full model, DirectML gradients differ from float64 gradients by up to about 1% of the largest gradient. Float32 on the CPU differs by the same amount, so this is float32 rounding, not DirectML.
   - The decoder computes u = −a(c − k) with codes c up to 1,024. a·c ≈ 131,072 has a float32 spacing of 0.016, and the code itself carries an error of about 3e-4, which becomes about 0.04 in u.
 
+### Sharpness of the initialization
+
+[analysis/sharpness_init.py](analysis/sharpness_init.py) scores the untrained model for a = 2^b, b = 7…20, on the 16,384 fixed test samples (normalized model, 31b32f3). The chart's y-axis is logarithmic. As a reference it uses the own-centre MSE, the MSE of replacing every sample by its own cell's centre: 0.010364 on these samples, 0.009820 in exact theory.
+
+![Test MSE, factor to the own-centre MSE and share of wrong codes against b](comparisons/sharpness_init.png)
+
+| b | a | Test MSE | Factor to own-centre MSE | 1 − code in its cell |
+|---|---|---|---|---|
+| 7 | 128 (default) | 0.4366 | 42.1 | 58.4% |
+| 8 | 256 | 0.2317 | 22.4 | 29.4% |
+| 10 | 1,024 | 0.0695 | 6.71 | 7.1% |
+| 12 | 4,096 | 0.0239 | 2.31 | 1.9% |
+| 14 | 16,384 | 0.0124 | 1.19 | 0.51% |
+| 16 | 65,536 | 0.0114 | 1.10 | 0.15% |
+| 20 | 1,048,576 | 0.0107 | 1.03 | 0.018% (3 samples) |
+
+All values are in [comparisons/sharpness_init.csv](comparisons/sharpness_init.csv).
+
+- **The share of wrong codes halves with every step of b.** A sample gets a wrong code only in a band around a cell edge whose width is about 1/a.
+- **The MSE follows** until about b = 13. From b = 14 on it is within 20% of the own-centre MSE, and at b = 20 within 3.3%.
+- **The reconstruction share equals the code share** to within 0.03 percentage points at every b, so all remaining error comes from the encoder's soft edges.
+- **Float32 is not a limit here.** Since a = 2^b, multiplying by a is exact in float32. The largest rounding error left, in the decoder's −a(c − k), is about 6e-5 in code units even at b = 20.
+- **Training is untested at larger a.** Each parameter's effect is then confined to a narrower band, so sensitivities grow and fewer samples per step fall into a band.
+
 ## Training
 
 [train.py](train.py) trains the auto-encoder on the GPU:
