@@ -4,15 +4,20 @@
 Data: fresh samples from the standard Gaussian in R^2 for every batch (numpy, seed SEED). Loss: mean squared error
 between input and reconstruction. Optimizer: optim.Adam (runs entirely on DirectML) on all parameters.
 
-After every epoch (and once before training, as epoch 0) the model is scored on a fixed test set of TEST_SAMPLES
-Gaussian samples (seed TEST_SEED):
+After every epoch, or every EVAL_EVERY_STEPS steps if that is set (and once before training, as step 0), the model
+is scored on a fixed test set of TEST_SAMPLES Gaussian samples (seed TEST_SEED; a smaller TEST_SAMPLES gives the first
+samples of a larger one):
   test_mse                 mean squared error of the reconstruction
   code_in_cell             share of samples whose code is within 1/2 of f(i, j) + 1/2 for their own cell (i, j)
   reconstruction_in_cell   share of samples whose reconstruction lies in their own cell
 Cells are those of the initialization: [g(i/32), g((i+1)/32)] x [g(j/32), g((j+1)/32)], g the Gaussian inverse CDF.
 
-Each run writes runs/<date>_<time>/ with config.json, log.csv (one row per epoch), model.pt (final weights) and
-training.png (plot.py). Usage: python train.py
+log.csv has one row per evaluation. Its train_mse is the mean training MSE since the previous row; with
+EVAL_EVERY_STEPS = 1 that is the MSE of that step's batch, computed before the step's update (the test metrics come
+after it).
+
+Each run writes runs/<date>_<time>/ with config.json, log.csv, model.pt (final weights) and training.png (plot.py).
+Usage: python train.py
 """
 
 import csv
@@ -39,11 +44,12 @@ SEED = 0
 TEST_SAMPLES = 16_384
 TEST_SEED = 1
 EVAL_BATCH = 1024  # larger evaluation batches make DirectML hold GBs of memory
+EVAL_EVERY_STEPS = None  # None: evaluate after every epoch; n: after every n steps
 
 PROJECT_DIR = Path(__file__).resolve().parent
 RUNS_DIR = PROJECT_DIR / "runs"
-LOG_COLUMNS = ["epoch", "train_mse", "test_mse", "code_in_cell", "reconstruction_in_cell", "seconds", "samples_seen",
-               "timestamp"]
+LOG_COLUMNS = ["epoch", "step", "train_mse", "test_mse", "code_in_cell", "reconstruction_in_cell", "seconds",
+               "samples_seen", "timestamp"]
 
 
 def cell_index(points: torch.Tensor, edges: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
@@ -97,7 +103,8 @@ def main() -> None:
         "epochs": EPOCHS, "samples_per_epoch": SAMPLES_PER_EPOCH, "batch_size": BATCH_SIZE,
         "learning_rate": LEARNING_RATE, "optimizer": "adam", "trained_parameters": "all", "loss": "mse",
         "data": "standard Gaussian in R^2, fresh samples per batch", "seed": SEED, "test_samples": TEST_SAMPLES,
-        "test_seed": TEST_SEED, "parameters": sum(p.numel() for p in model.parameters()),
+        "test_seed": TEST_SEED, "eval_every_steps": EVAL_EVERY_STEPS,
+        "parameters": sum(p.numel() for p in model.parameters()),
         "device": str(device), "git_commit": git_commit(), "started": datetime.now().isoformat(timespec="seconds"),
     }
     (run_dir / "config.json").write_text(json.dumps(config, indent=2) + "\n")
@@ -108,21 +115,22 @@ def main() -> None:
     def log(row: dict) -> None:
         with open(log_path, "a", newline="") as f:
             csv.DictWriter(f, LOG_COLUMNS).writerow(row)
-        print(f"epoch {row['epoch']:3d}  train MSE {row['train_mse'] if row['train_mse'] != '' else '-':>9}  "
+        train_mse = row["train_mse"] if row["train_mse"] != "" else "-"
+        print(f"epoch {row['epoch']:3d}  step {row['step']:6d}  train MSE {train_mse:>9}  "
               f"test MSE {row['test_mse']:.6f}  code in cell {100 * row['code_in_cell']:6.2f}%  "
               f"reconstruction in cell {100 * row['reconstruction_in_cell']:6.2f}%  {row['seconds']:.1f} s", flush=True)
 
     start = time.perf_counter()
     scores = evaluate(model, test, edges)
-    log({"epoch": 0, "train_mse": "", **scores, "seconds": round(time.perf_counter() - start, 1), "samples_seen": 0,
-         "timestamp": datetime.now().isoformat(timespec="seconds")})
+    log({"epoch": 0, "step": 0, "train_mse": "", **scores, "seconds": round(time.perf_counter() - start, 1),
+         "samples_seen": 0, "timestamp": datetime.now().isoformat(timespec="seconds")})
 
-    samples_seen = 0
+    steps_per_epoch = SAMPLES_PER_EPOCH // BATCH_SIZE
+    every = EVAL_EVERY_STEPS or steps_per_epoch
+    step = samples_seen = 0
+    loss_sum, losses, row_start = 0.0, 0, time.perf_counter()
     for epoch in range(1, EPOCHS + 1):
-        epoch_start = time.perf_counter()
-        loss_sum = 0.0
-        model.train()
-        for _ in range(SAMPLES_PER_EPOCH // BATCH_SIZE):
+        for _ in range(steps_per_epoch):
             x = torch.from_numpy(rng.standard_normal((BATCH_SIZE, 2), dtype=np.float32)).to(device)
             loss = ((model(x) - x) ** 2).mean()
             optimizer.zero_grad(set_to_none=True)
@@ -133,16 +141,19 @@ def main() -> None:
             if not math.isfinite(value):
                 raise RuntimeError(f"training loss became {value} in epoch {epoch}; run folder {run_dir}")
             loss_sum += value
-        samples_seen += SAMPLES_PER_EPOCH
-        model.eval()
-        scores = evaluate(model, test, edges)
-        log({"epoch": epoch, "train_mse": round(loss_sum / (SAMPLES_PER_EPOCH // BATCH_SIZE), 6), **scores,
-             "seconds": round(time.perf_counter() - epoch_start, 1), "samples_seen": samples_seen,
-             "timestamp": datetime.now().isoformat(timespec="seconds")})
+            losses += 1
+            step += 1
+            samples_seen += BATCH_SIZE
+            if step % every == 0:
+                scores = evaluate(model, test, edges)
+                log({"epoch": epoch, "step": step, "train_mse": round(loss_sum / losses, 6), **scores,
+                     "seconds": round(time.perf_counter() - row_start, 1), "samples_seen": samples_seen,
+                     "timestamp": datetime.now().isoformat(timespec="seconds")})
+                loss_sum, losses, row_start = 0.0, 0, time.perf_counter()
 
     # CPU copies: DirectML tensors are pickled in a form that torch.load(weights_only=True) rejects.
     torch.save({k: v.detach().cpu() for k, v in model.state_dict().items()}, run_dir / "model.pt")
-    plot_training_log(log_path, run_dir / "training.png")
+    plot_training_log(log_path, run_dir / "training.png", x="step" if EVAL_EVERY_STEPS else "epoch")
     print(f"done in {(time.perf_counter() - start) / 60:.1f} min: {run_dir}", flush=True)
 
 
