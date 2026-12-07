@@ -11,20 +11,25 @@
 | x.3 | R^{4×32×32} → R^{4×32×32} | R^{2×1024} → R^{2×1024} | pointwise affine a·z + b | 2 × 4×32×32 = 8,192 / 2 × 2×1024 = 4,096 |
 | x.4 | R^{4×32×32} → R^{4×32×32} | R^{2×1024} → R^{2×1024} | 1/z | 0 |
 | x.5 | R^{4×32×32} → R^{32×32} | R^{2×1024} → R^{1024} | product of the k values at each position | 0 |
-| x.6 | R^{32×32} → R | R^{1024} → R² | fully connected affine | 32×32 + 1 = 1,025 / 2 × (1024 + 1) = 2,050 |
+| x.6 | R^{32×32} → R | R^{1024} → R² | fully connected affine of the normalized products: Σ_p z_p w_p / Σ_p z_p + bias | 32×32 + 1 = 1,025 / 2 × (1024 + 1) = 2,050 |
 
 The encoder has 21,121 parameters, the decoder 10,242, together 31,363.
 
 - **Grouping in x.5:** x.5 multiplies the k values along the first axis. Because x.1 is fully connected and x.3 is pointwise, any other way of grouping the values would only relabel the units.
-- **Overflow-free form:** steps x.2 to x.4 together compute 1/(s·eᵘ + b), where s and b are the scale and shift of x.3. Where u > 0 the model uses the identical form e⁻ᵘ/(s + b·e⁻ᵘ), so exp never sees a positive argument and cannot overflow.
-  - Plain exp overflows in float32 above about 88.7. The value 1/(∞ + b) = 0 is still right, but backward then computes 0 · ∞ = NaN.
-  - The model picks the numerator and the denominator separately and divides once, so that a pole in the unused branch can't turn the gradient into NaN.
-  - It takes −|u| with `where`, not `abs`, because `abs` has gradient 0 at u = 0.
+- **Normalization in x.6** (since 31b32f3): x.6 divides the weighted sum of the products by their sum, so its output is a weighted average of its weights w_p, plus the bias. A common factor of all products cancels.
+  - Inside encoder cell (i, j), the products are about 1/(b₁b₂b₃b₄) for that cell (b: the shifts of x.3) and about 0 elsewhere. Without the division the code would be (f(i, j) + ½)/(b₁b₂b₃b₄). With it, the code is f(i, j) + ½ whatever the shifts are.
+  - ∂output/∂z_p = (w_p − output)/Σ z. For the cell a sample is in, w_p ≈ output, so this is about 0. For a neighbouring cell it is the difference of the two cell values (1 in j, 32 in i), and neighbours matter only near the shared edge.
+  - Measured at the initialization: making all encoder shifts 3% larger moves the codes by a median of 0.020 (99th percentile 0.092). Without the division it was 52 (111).
+- **Log domain:** steps x.2 to x.6 are computed with logarithms. Step x.4 gives z = 1/(s·eᵘ + b), where s and b are the scale and shift of x.3.
+  - So log z = −u − log(s + b·e⁻ᵘ) where u > 0, and log z = −log(s·eᵘ + b) elsewhere. exp never sees a positive argument and can't overflow; plain exp overflows in float32 above about 88.7, and backward then computes 0 · ∞ = NaN.
+  - x.5's product becomes a sum of log z, and x.6's normalization a softmax over the positions.
+  - This never computes 0/0. A plain division would: at the initialization every decoder product underflows to exactly 0 in float32 for codes ≤ −0.7 or ≥ 1,024.7. With the softmax, codes beyond the range give the edge cell's centre (±2.153875, measured up to ±10⁶).
+  - The model picks the two denominators before taking the log (instead of picking between two finished results), so the unused branch can't turn the gradient into NaN. It takes −|u| with `where`, not `abs`, because `abs` has gradient 0 at u = 0.
 - **Constant zeros:** the encoder's 128 constant zeros are the values at the edge of the grid: value 1 at i = 0, value 2 at i = 31, value 3 at j = 0 and value 4 at j = 31 (counting the four values from 1). These are the values whose step-1.1 bias would be −∞ under the initialization below.
   - x.1 produces only the other 3,968 values, in row-major order.
   - x.3 stays complete. Its 128 scales at the constant zeros multiply 0, so they have no effect and their gradient is exactly 0. The shifts b there still matter, since the factor becomes 1/b.
   - The zeros are inserted with a small autograd function whose backward is an `index_select`. Autograd's own backward of `index_select` is `index_add`, which DirectML runs on the CPU.
-- **No clamping:** apart from that rewrite nothing is clamped; 1/z can still divide by zero (if s·eᵘ + b = 0).
+- **No clamping:** nothing is clamped. The log needs s·eᵘ + b > 0, which holds as long as the scales and shifts of x.3 are positive; otherwise the output is NaN.
 - **GPU:** the model runs on the GPU with torch-directml, without falling back to the CPU in forward or backward.
 
 ## Initialization
@@ -35,10 +40,10 @@ Let a = 128, let g be the inverse CDF of the standard Gaussian, and let f(i, j) 
 |---|---|
 | 1.1 | (x, y) ↦ (−a(x − g(i/32)), −a(g((i+1)/32) − x), −a(y − g(j/32)), −a(g((j+1)/32) − y)) at position (i, j), for the 3,968 values that aren't constant zeros |
 | 1.3 | z ↦ z + 1 |
-| 1.6 | Σ_{i,j} z_{i,j} (f(i, j) + ½) |
+| 1.6 | Σ_{i,j} z_{i,j} (f(i, j) + ½) / Σ_{i,j} z_{i,j} |
 | 2.1 | c ↦ (−a(c − k), −a((k+1) − c)) at position k |
 | 2.3 | z ↦ z + 1 |
-| 2.6 | Σ_k z_k g((f⁻¹(k) + ½)/32), with g applied to i and j separately: the first output from i, the second from j |
+| 2.6 | Σ_k z_k g((f⁻¹(k) + ½)/32) / Σ_k z_k, with g applied to i and j separately: the first output from i, the second from j |
 
 **What this does.** After exp, +1 and 1/z, every value is a logistic step 1/(1 + e^u). In the encoder, the product at (i, j) is then a soft indicator of the cell [g(i/32), g((i+1)/32)] × [g(j/32), g((j+1)/32)] of a grid of Gaussian quantiles, so the code is about f(i, j) + ½. In the decoder, the product at k is a soft indicator of (k, k+1), which maps the code back to the middle of the cell (in quantile terms).
 
@@ -47,7 +52,18 @@ Let a = 128, let g be the inverse CDF of the standard Gaussian, and let f(i, j) 
   - The current model computes the same function: on DirectML its outputs and gradients are bit-identical to the last version with −∞ biases (8a450be).
 - **Biases of 1.6 and 2.6:** these are 0.
 
-**Measured on DirectML** (`model.py` at c952ed9; 200,000 samples from the standard Gaussian in R², seed 0):
+**With the normalization** (31b32f3), measured on DirectML on the 16,384 fixed test samples:
+
+- **Products:** at the initialization, the encoder's products sum to between 1.0000 and 1.0001 for every sample, and the decoder's to exactly 1 for codes between 0 and 1,024. The products almost exactly partition unity, so the normalization barely changes the model.
+  - Test MSE 0.436553 (before: 0.436337).
+  - Code in its cell 41.58% (before: 41.61%).
+- **Checks:**
+  - It agrees with a literal float64 reference (products, then Σ z·w / Σ z + bias): within 2.3e-4 for the encoder on codes up to 1,023.5, and within 3.1e-7 for the decoder on codes in [−0.6, 1,024.6].
+  - `gradcheck` passes in float64 for a small network with constant zeros.
+  - Backward gives finite gradients, and nothing falls back to the CPU.
+- **Performance:** forward plus backward takes 81 ms at batch 256, and the process stays at 543 MB during training with evaluations.
+
+**Measured on DirectML before the normalization** (`model.py` at c952ed9; 200,000 samples from the standard Gaussian in R², seed 0):
 
 - **Parameters:** all match an element-by-element float64 construction from the formulas above, up to float32 rounding.
 - **Forward pass:** it agrees with a float64 reference to within 3.3e-4 on codes up to 1,024 (about 3e-7 relative). There is no NaN.
@@ -79,6 +95,8 @@ Let a = 128, let g be the inverse CDF of the standard Gaussian, and let f(i, j) 
 Run with `python train.py`.
 
 ### First run: 20 epochs, Adam 1e-4, all parameters
+
+This run and the next one used the model *before* the normalization of step x.6 (`model.py` at 54c5c1c and 5d6493a).
 
 Run [2026-12-07_20-42-01](runs/2026-12-07_20-42-01): 20 epochs of 102,400 samples, batch 256 (8,000 steps), learning rate 1e-4. It took 15.3 minutes.
 
@@ -136,6 +154,19 @@ Run [2026-12-07_21-17-31](runs/2026-12-07_21-17-31) repeats the first run's firs
 - **The rest drifts slowly.** The test MSE peaks at 0.697 at step 276, then stays between 0.647 and 0.681 from step 401 to 800. The cell share keeps sinking slowly.
 - **The batch MSE is noisy:** standard deviation 0.092 around a mean of 0.630 over steps 1–800, since each batch has only 256 samples. The test MSE is much smoother.
 - **The reconstruction share follows the code share closely throughout**, so almost every sample that loses its code's cell also lands in the wrong cell after decoding.
+
+### Short probes with the normalization
+
+The same 300-step probes as before the normalization (batch 256, fresh Gaussian samples with seed 0), with the normalized model (31b32f3). Values are test MSE / code in its cell, on all 16,384 fixed test samples:
+
+| Optimizer | Step 0 | Step 50 | Step 100 | Step 300 | Before the normalization, step 300 |
+|---|---|---|---|---|---|
+| Adam 1e-4, all parameters | 0.4366 / 41.6% | 0.4354 / 41.6% | 0.4347 / 41.6% | 0.4320 / 41.6% | 0.651 / 16.6% |
+| Adam 1e-3, all parameters | 0.4366 / 41.6% | 0.4333 / 41.5% | 0.4270 / 41.6% | **0.4045 / 41.9%** | 0.763 |
+| SGD 1e-7, momentum 0.9 | 0.4366 / 41.6% | 0.4366 / 41.6% | 0.4366 / 41.6% | 0.4366 / 41.6% | 0.423 / 40.8% |
+
+- **Adam improves with the normalization.** The test MSE falls from the first steps, and the share of codes in their cell holds, at 1e-3 even rising slightly.
+- **SGD at 1e-7 now does nothing.** The step-1.3 shifts used to have the largest gradients; with the normalization their gradients are much smaller, and SGD's steps shrink with them.
 
 ## Requirements
 
