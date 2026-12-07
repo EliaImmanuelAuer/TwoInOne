@@ -77,16 +77,21 @@ def plot_training_log(csv_path: Path, png_path: Path, title: str = "TwoInOne tra
     code = [100 * float(r["code_in_cell"]) for r in rows]
     reconstruction = [100 * float(r["reconstruction_in_cell"]) for r in rows]
     marker = "o" if len(rows) <= 25 else None
-    line = dict(linewidth=2 if len(rows) <= 100 else 1.2, solid_capstyle="round", solid_joinstyle="round", marker=marker, markersize=4,
-                clip_on=False)
+    many = len(rows) > 100
+    line = dict(linewidth=1.2 if many else 2, solid_capstyle="round", solid_joinstyle="round", marker=marker,
+                markersize=4, clip_on=False)
+    # With many points the training MSE (one batch per point) is noisy; draw it thin and translucent, below the
+    # test MSE, so that it doesn't hide the test curve.
+    train_line = dict(line, linewidth=0.8, alpha=0.45) if many else line
 
     with rc_context(RC):
         fig = Figure(figsize=(11, 4.8), dpi=150, facecolor=SURFACE)
         ax_mse, ax_share = fig.subplots(1, 2)
-        ax_mse.plot(epochs, test_mse, color=TEST_MSE_COLOR, label=f"Test MSE ({test_samples:,} fixed samples)", **line)
+        ax_mse.plot(epochs, test_mse, color=TEST_MSE_COLOR, label=f"Test MSE ({test_samples:,} fixed samples)",
+                    zorder=3, **line)
         if trained:
             ax_mse.plot([e for e, _ in trained], [v for _, v in trained], color=TRAIN_MSE_COLOR,
-                        label=train_label, **line)
+                        label=train_label, zorder=2, **train_line)
         ax_mse.set_ylabel("Mean squared error", color=TEXT_SECONDARY)
         ax_mse.set_ylim(bottom=0)
         ax_share.plot(epochs, code, color=CODE_COLOR, label="Code within ½ of its cell's value", **line)
