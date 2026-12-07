@@ -113,6 +113,30 @@ A comparison of the final weights with the initialization shows why:
   | Step 1.3 frozen, lr 1e-3 | 0.473 |
   | Only steps 1.6 and 2.6 trained, lr 1e-3 | 0.416 (still falling) |
 
+### The first 800 steps, evaluated after every step
+
+Run [2026-12-07_21-17-31](runs/2026-12-07_21-17-31) repeats the first run's first two epochs (800 steps of 400 per epoch), with the same settings and seed. It evaluates after every step (`EVAL_EVERY_STEPS = 1`). To keep the run at 10.9 minutes, it uses only the first 4,096 of the 16,384 test samples.
+
+- **Exact repetition:** its final weights score exactly as the first run did after epoch 2 on all 16,384 test samples: test MSE 0.624211, code in its cell 13.36%, reconstruction in its cell 12.88%. So the curves below show what happened inside the first run's first two epochs.
+- **Training MSE in the chart:** here it is each step's batch MSE, computed before that step's update. The test metrics come after the update.
+
+![Test MSE and batch MSE, and the shares of test samples in their own cell, per step](runs/2026-12-07_21-17-31/training.png)
+
+| Step | Test MSE (4,096 samples) | Code in its cell |
+|---|---|---|
+| 0 (initialization) | 0.4362 | 41.2% |
+| 1 | 0.4456 | 40.7% |
+| 10 | 0.5276 | 30.5% |
+| 25 | 0.6076 | 25.8% |
+| 100 | 0.6285 | 19.6% |
+| 400 | 0.6537 | 14.8% |
+| 800 | 0.6578 | 13.6% |
+
+- **The damage happens in the first few dozen steps.** The test MSE gets worse from the very first step. After 25 steps it is 0.608, already most of the way to its plateau. The share of codes in their own cell halves within about 50 steps (41.2% → 22.4%), falls below 20% at step 91 and below 15% at step 398.
+- **The rest drifts slowly.** The test MSE peaks at 0.697 at step 276, then stays between 0.647 and 0.681 from step 401 to 800. The cell share keeps sinking slowly.
+- **The batch MSE is noisy:** standard deviation 0.092 around a mean of 0.630 over steps 1–800, since each batch has only 256 samples. The test MSE is much smoother.
+- **The reconstruction share follows the code share closely throughout**, so almost every sample that loses its code's cell also lands in the wrong cell after decoding.
+
 ## Requirements
 
 Python 3.12 with the packages in [requirements.txt](requirements.txt):
