@@ -62,6 +62,57 @@ Let a = 128, let g be the inverse CDF of the standard Gaussian, and let f(i, j) 
 - **Float32 precision:** on the full model, DirectML gradients differ from float64 gradients by up to about 1% of the largest gradient. Float32 on the CPU differs by the same amount, so this is float32 rounding, not DirectML.
   - The decoder computes u = −a(c − k) with codes c up to 1,024. a·c ≈ 131,072 has a float32 spacing of 0.016, and the code itself carries an error of about 3e-4, which becomes about 0.04 in u.
 
+## Training
+
+[train.py](train.py) trains the auto-encoder on the GPU:
+
+- **Data:** fresh samples from the standard Gaussian in R² for every batch.
+- **Loss:** mean squared error between input and reconstruction.
+- **Optimizer:** the Adam from [optim.py](optim.py) on all parameters. optim.py is copied from PeakCount; its Adam runs entirely on DirectML, while `torch.optim.Adam` falls back to the CPU and leaks memory there.
+- **Evaluation:** after every epoch, and once before training as epoch 0, the model is scored on 16,384 fixed Gaussian samples (seed 1):
+  - the test MSE;
+  - the share of samples whose code is within ½ of their own cell's f(i, j) + ½;
+  - the share whose reconstruction lies in their own cell.
+- **Outputs:** each run writes `runs/<date>_<time>/` with `config.json`, `log.csv` (one row per epoch), `model.pt` (the final weights, ignored by git) and `training.png`.
+- **Synchronisation:** every step reads the loss, which also makes the CPU wait for the GPU. Without that, DirectML queues steps ahead, and their memory piles up: about 27 MB per step, 2.7 GB after 100 steps. With it, the process stays at about 540 MB.
+
+Run with `python train.py`.
+
+### First run: 20 epochs, Adam 1e-4, all parameters
+
+Run [2026-12-07_20-42-01](runs/2026-12-07_20-42-01): 20 epochs of 102,400 samples, batch 256 (8,000 steps), learning rate 1e-4. It took 15.3 minutes.
+
+![Test and training MSE, and the shares of test samples in their own cell, per epoch](runs/2026-12-07_20-42-01/training.png)
+
+| Epoch | Test MSE | Code in its cell | Reconstruction in its cell |
+|---|---|---|---|
+| 0 (initialization) | 0.4363 | 41.6% | 41.6% |
+| 1 | 0.6544 | 14.4% | 14.1% |
+| 5 | 0.5922 | 10.5% | 9.8% |
+| 10 | 0.5648 | 9.3% | 8.2% |
+| 20 | 0.5235 | 8.2% | 7.1% |
+
+Training made the model worse than its initialization. After the first epoch the test MSE jumped from 0.436 to 0.654, then fell slowly, but after 20 epochs it was still 0.524. The cell shares never recovered from their drop to about 14%.
+
+A comparison of the final weights with the initialization shows why:
+
+- **Step 1.3 is the problem.** Inside its cell, each of the encoder's four factors is 1/b, so the code is about (f(i, j) + ½)/(b₁b₂b₃b₄).
+  - Adam moved the shifts b by at most 3% (to between 0.969 and 1.030). That puts the in-cell factor 1/(b₁b₂b₃b₄) between 0.894 and 1.131.
+  - In 90.3% of the cells, the code inside the cell is now more than ½ away from f(i, j) + ½, by a median of 6 cells.
+  - Adam moves every parameter by about the learning rate per step, regardless of how strongly the output reacts. Here that is a relative change of the shifts multiplied by codes of up to 1,024.
+- **The decoder adapts to blurred codes.** Its output weights (step 2.6) moved by a median of 0.11 and its shifts (step 2.3) by a median of 0.08. It then predicts closer to the mean, which lowers the MSE again without restoring the cells.
+- **The biases of step 2.1 don't move.** Their median change is exactly 0. These biases are up to 131,072, where float32 numbers are 0.0078 to 0.0156 apart, so an Adam step of about 1e-4 is lost in rounding.
+- **Short probes before the run** (300 steps each, test MSE at step 300):
+
+  | Variant | Test MSE |
+  |---|---|
+  | All parameters, lr 1e-3 | 0.763 |
+  | All parameters, lr 1e-4 | 0.651 |
+  | All parameters, lr 1e-5 | 0.484 |
+  | All parameters, lr 1e-6 | 0.437 (flat) |
+  | Step 1.3 frozen, lr 1e-3 | 0.473 |
+  | Only steps 1.6 and 2.6 trained, lr 1e-3 | 0.416 (still falling) |
+
 ## Requirements
 
 Python 3.12 with the packages in [requirements.txt](requirements.txt):
