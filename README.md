@@ -34,7 +34,12 @@ The encoder has 21,121 parameters, the decoder 10,242, together 31,363.
 
 ## Initialization
 
-Let a = 128, let g be the inverse CDF of the standard Gaussian, and let f(i, j) = 32i + j be the lexicographic ordering of the 32×32 grid.
+Let a be the sharpness, let g be the inverse CDF of the standard Gaussian, and let f(i, j) = 32i + j be the lexicographic ordering of the 32×32 grid.
+
+**The default is a = 2²⁴ = 16,777,216** (since f20a65e; before, a = 128). It is the smallest power of two at which none of the 16,384 fixed test samples gets a wrong code (see "Sharpness of the initialization" below).
+- **At the default,** the untrained model scores test MSE 0.010363658, which is the MSE of replacing every sample by its own cell's centre, up to float32 rounding of the centres. All codes and all reconstructions lie in their cells.
+- **Gradients:** they are exactly 0 everywhere except in the decoder's output layer, step 2.6. On a batch of 256, 468 of its 2,048 weights and both biases get gradients. So training can only move the decoder's outputs: 40 Adam steps at lr 1e-4 lowered the test MSE from 0.0103637 to 0.0103605.
+- **Older measurements:** everything below that was measured before f20a65e, including all training runs, used a = 128.
 
 | Step | Initialization |
 |---|---|
