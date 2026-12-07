@@ -170,6 +170,32 @@ The same 300-step probes as before the normalization (batch 256, fresh Gaussian 
   - step-1.3 shifts: mean |g| from 0.111 to 0.00095, max from 390 to 1.14;
   - step-1.1 weights: mean |g| from 6.7e-3 to 1.3e-4.
 
+### 20 epochs with the normalization, Adam 1e-4
+
+Run [2026-12-07_22-54-54](runs/2026-12-07_22-54-54) has the same settings as the first run, so the two differ only in the normalization of steps 1.6 and 2.6 (`model.py` at 200b25b): Adam 1e-4 on all parameters, 20 epochs of 400 steps, batch 256. It took 11.9 minutes.
+
+![Test and training MSE, and the shares of test samples in their own cell, per epoch](runs/2026-12-07_22-54-54/training.png)
+
+| Epoch | Test MSE | Code in its cell | Reconstruction in its cell |
+|---|---|---|---|
+| 0 (initialization) | 0.4366 | 41.6% | 41.6% |
+| 5 | 0.4161 | 41.7% | 41.5% |
+| 7 | 0.4107 | 41.8% | 41.4% |
+| 10 | 0.4005 | 41.8% | 36.9% |
+| 20 | 0.3745 | 42.1% | 24.8% |
+
+- **Training now improves the model.** The test MSE fell in every epoch, from 0.4366 to 0.3745 (−14%), and was still falling at the end. Without the normalization it had jumped to 0.654 and ended at 0.524.
+- **The codes stay correct.** The share of codes within ½ of their cell's value rose slightly, from 41.6% to 42.1%.
+- **Reconstructions leave their cells.** Their share held at about 41.5% for 7 epochs, then fell steadily to 24.8%. The decoder moves its y outputs toward 0. At the 1,024 cell-centre codes k + ½, after epoch 20:
+  - **y moves, x doesn't.** The x output (row i) moved by a median of 0.07 cell widths (at most 0.32) and stayed in its row for every code. The y output (column j) moved by a median of 0.69 widths (at most 1.30) and is outside its column for 63% of the codes.
+  - **The direction is always toward 0:** in all 627 inner cells whose y moved by more than half a width.
+  - **The shrinking is larger away from y = 0:** columns with initial |y| 0.947 now output 0.828 on average, columns with 1.676 output 1.485.
+- **Why:** this is regression to the mean, which is what the MSE rewards.
+  - 58% of the samples get a wrong code, mostly near an edge between two rows. There the code blends f and f + 32 and lands in a column that has nothing to do with the sample's y.
+  - So for a given code, the y values of the samples behind it are spread around 0, and the MSE-optimal decoder output moves toward their mean.
+  - The x values behind a code stay in its row or the neighbouring ones, so x hardly moves.
+  - The difference between a cell's quantile centre and its Gaussian conditional mean is at most 0.022 cell widths, so it doesn't explain the shift.
+
 ## Requirements
 
 Python 3.12 with the packages in [requirements.txt](requirements.txt):
