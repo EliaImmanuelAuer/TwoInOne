@@ -14,7 +14,9 @@ with (n, k, S, m) = (2, 4, 32 x 32, 1) for the encoder and (1, 2, 1024, 2) for t
 connected and x.3 pointwise, which values x.5 groups together only relabels units; it multiplies the k values along
 the first axis.
 
-There is no clamping: exp can overflow and 1/z can divide by zero.
+There is no clamping. Steps x.2 to x.4 together compute 1/(s exp(u) + b) (s, b: scale and shift of x.3); where u > 0
+they use the identical exp(-u)/(s + b exp(-u)), so exp never overflows and the gradient stays finite (plain exp
+overflows in float32 above about 88.7, and backward then computes 0 * inf = NaN). 1/z can still divide by zero.
 
 Initialization (AutoEncoder), with a = SHARPNESS = 128, g the inverse CDF of the standard Gaussian, and
 f(i, j) = 32 i + j the lexicographic ordering of the 32 x 32 grid:
@@ -62,10 +64,15 @@ class ExpReciprocalProduct(nn.Module):
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         """x: (batch, in_features) -> (batch, out_features)."""
-        z = self.inner(x).view(-1, *self.shape)  # x.1
-        z = torch.exp(z)  # x.2
-        z = z * self.scale + self.shift  # x.3
-        z = torch.reciprocal(z)  # x.4
+        u = self.inner(x).view(-1, *self.shape)  # x.1
+        # x.2 to x.4: 1/(s exp(u) + b), computed as exp(-u)/(s + b exp(-u)) where u > 0, so exp never overflows.
+        # Numerator and denominator are selected separately (not two whole quotients), so a pole in the unused
+        # branch cannot make the gradient NaN; -|u| is taken with where, since abs has gradient 0 at u = 0.
+        positive = u > 0
+        e = torch.exp(torch.where(positive, -u, u))  # exp(-|u|) <= 1
+        numerator = torch.where(positive, e, torch.ones_like(e))
+        denominator = torch.where(positive, self.scale + self.shift * e, self.scale * e + self.shift)
+        z = numerator / denominator
         product = z[:, 0]  # x.5
         for k in range(1, self.shape[0]):
             product = product * z[:, k]
