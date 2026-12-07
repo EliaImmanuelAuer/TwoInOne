@@ -16,7 +16,11 @@
 The encoder has 21,505 parameters, the decoder 10,242, together 31,747.
 
 - **Grouping in x.5:** x.5 multiplies the k values along the first axis. Because x.1 is fully connected and x.3 is pointwise, any other way of grouping the values would only relabel the units.
-- **No clamping:** exp can overflow (in float32 above about 88.7) and 1/z can divide by zero.
+- **Overflow-free form:** steps x.2 to x.4 together compute 1/(s·eᵘ + b), where s and b are the scale and shift of x.3. Where u > 0 the model uses the identical form e⁻ᵘ/(s + b·e⁻ᵘ), so exp never sees a positive argument and cannot overflow.
+  - Plain exp overflows in float32 above about 88.7. The value 1/(∞ + b) = 0 is still right, but backward then computes 0 · ∞ = NaN.
+  - The model picks the numerator and the denominator separately and divides once, so that a pole in the unused branch can't turn the gradient into NaN.
+  - It takes −|u| with `where`, not `abs`, because `abs` has gradient 0 at u = 0.
+- **No clamping:** apart from that rewrite nothing is clamped; 1/z can still divide by zero (if s·eᵘ + b = 0).
 - **GPU:** the model runs on the GPU with torch-directml, without falling back to the CPU in forward or backward.
 
 ## Initialization
@@ -37,7 +41,7 @@ Let a = 128, let g be the inverse CDF of the standard Gaussian, and let f(i, j) 
 - **Infinite biases:** since g(0) = −∞ and g(1) = +∞, the biases of step 1.1 at the edge of the grid are −∞ (128 of the 4,096). Those factors are then exactly 1, with gradient exactly 0.
 - **Biases of 1.6 and 2.6:** these are 0.
 
-**Measured on DirectML** (`model.py` at 93dc29c; 200,000 samples from the standard Gaussian in R², seed 0):
+**Measured on DirectML** (`model.py` at 8a450be; 200,000 samples from the standard Gaussian in R², seed 0):
 
 - **Parameters:** all match an element-by-element float64 construction from the formulas above, up to float32 rounding.
 - **Forward pass:** it agrees with a float64 reference to within 3.3e-4 on codes up to 1,024 (about 3e-7 relative). There is no NaN.
@@ -46,9 +50,11 @@ Let a = 128, let g be the inverse CDF of the standard Gaussian, and let f(i, j) 
   - The steps are soft. Near the middle of the grid a cell is about 0.078 wide, so a = 128 gives a(width/2) ≈ 5.
   - Near a cell edge, the code mixes the values of neighbouring cells, which differ by 1 in j and by 32 in i. The decoder then puts the sample into a different cell.
   - The median distance between input and reconstruction is 0.158, and the largest is 6.36.
-- **Gradients:** all NaN at this initialization. Where step x.1 gives u above about 88.7, exp(u) overflows to ∞. The value 1/(∞ + 1) = 0 is still correct, but backward multiplies the gradient 0 by exp(u) = ∞, which gives NaN.
-  - With a = 128 nearly every unit is far outside its cell, so this happens almost everywhere.
-  - Backward on 4,096 samples gave NaN for every gradient of the encoder and for 2,044 of the 2,048 weights, biases and scales in steps 2.1 and 2.3 of the decoder. Training would not work as it stands.
+- **Gradients:** finite everywhere. Backward on 4,096 samples gave no NaN or ∞ in any gradient.
+  - Before the overflow-free form (93dc29c) every gradient of the encoder was NaN, because with a = 128 nearly every unit is far outside its cell, so u > 88.7.
+- **Single units:** for a single unit, the value and dz/du, dz/ds, dz/db match the closed forms. The test used u = 0, ±1e-7, ±0.5, ±10, ±88, ±89, ±200, ±10⁴, −∞ and 2,000 random u in [−300, 300], with s and b drawn from [0.5, 2]. The largest relative error is 6.5e-6 in float32 on DirectML and 4.7e-16 in float64 on the CPU.
+- **Float32 precision:** on the full model, DirectML gradients differ from float64 gradients by up to about 1% of the largest gradient. Float32 on the CPU differs by the same amount, so this is float32 rounding, not DirectML.
+  - The decoder computes u = −a(c − k) with codes c up to 1,024. a·c ≈ 131,072 has a float32 spacing of 0.016, and the code itself carries an error of about 3e-4, which becomes about 0.04 in u.
 
 ## Requirements
 
