@@ -6,9 +6,16 @@ Per b: test MSE; test MSE minus the own-centre MSE (every test sample replaced b
 same for the reconstruction's cell. The model runs on the GPU (torch-directml); its reconstructions are scored in
 float64 on the CPU, so small differences to the own-centre MSE are not lost in float32 sums.
 
-Writes comparisons/sharpness_init.csv and comparisons/sharpness_init.png (one log y-axis).
-Usage: python analysis/sharpness_init.py [b_min b_max]  (default 7 40)
-       python analysis/sharpness_init.py plot          (redraw the PNG from the CSV)
+Rows whose codes or reconstructions contain NaN get NaN for all measures. a = 2^b overflows float32 (max about
+2^128) from b = 118 in the decoder's biases a k (k up to 1024) and from b = 128 in the weights +-a; the model then
+outputs NaN (b >= 119).
+
+Writes comparisons/sharpness_init.csv and .png (six measures, b = 7-40) or, with "wide",
+comparisons/sharpness_init_256.csv and .png (factor - 1 and 1 - code in its cell, b = 7-256, at the same scale per
+unit of b and per decade as the first chart, so it is wider). All on one log y-axis.
+Usage: python analysis/sharpness_init.py [b_min b_max]    (default 7 40)
+       python analysis/sharpness_init.py wide [b_min b_max]  (default 7 256)
+       python analysis/sharpness_init.py plot | plot-wide  (redraw a PNG from its CSV)
 """
 
 import csv
@@ -32,6 +39,14 @@ from plot import AXIS, GRIDLINE, RC, SURFACE, TEXT_MUTED, TEXT_PRIMARY, TEXT_SEC
 OUT_DIR = PROJECT_DIR / "comparisons"
 CSV_PATH = OUT_DIR / "sharpness_init.csv"
 PNG_PATH = OUT_DIR / "sharpness_init.png"
+WIDE_CSV_PATH = OUT_DIR / "sharpness_init_256.csv"
+WIDE_PNG_PATH = OUT_DIR / "sharpness_init_256.png"
+WIDE_SERIES = ("factor_minus_1", "wrong_code")
+# The first chart's scale, reused by the wide one: inches per unit of b and per decade, figure height, margins.
+FIG_HEIGHT, AXES_BOTTOM, AXES_TOP = 6.6, 0.09, 0.8
+INCH_PER_B = 0.73 * 11 / 33  # axes width (0.07 to 0.8 of 11 in) over b = 7-40
+LEFT_INCH, RIGHT_INCH = 0.07 * 11, 2.2
+Y_DECADES = (-10, 2)
 # Categorical slots 1-6 (blue, orange, aqua, yellow, magenta, green), in fixed order.
 SERIES = {
     "test_mse": ("Test MSE", "#2a78d6"),
@@ -51,7 +66,7 @@ def cells(points: np.ndarray) -> np.ndarray:
     return index[:, 0] * n + index[:, 1]
 
 
-def compute(b_min: int, b_max: int) -> list[dict]:
+def compute(b_min: int, b_max: int, csv_path: Path = CSV_PATH) -> list[dict]:
     device = torch_directml.device()
     n = ENCODER_POSITIONS[0]
     test = np.random.default_rng(train.TEST_SEED).standard_normal((train.TEST_SAMPLES, 2), dtype=np.float32)
@@ -74,19 +89,20 @@ def compute(b_min: int, b_max: int) -> list[dict]:
                 codes.append(code.cpu().double().numpy()[:, 0])  # .cpu() also synchronizes with the GPU
                 recs.append(model.decode(code).cpu().double().numpy())
         code, rec = np.concatenate(codes), np.concatenate(recs)
-        mse = float(np.mean((rec - x64) ** 2))
+        nan = int(np.isnan(rec).sum() + np.isnan(code).sum())
+        mse = float(np.mean((rec - x64) ** 2)) if nan == 0 else math.nan
         factor = mse / own_mse
         row = {"b": b, "a": 2 ** b, "test_mse": mse, "excess_mse": mse - own_mse, "factor": factor,
-               "ln_factor": math.log(factor), "factor_minus_1": factor - 1,
-               "wrong_code": float(np.mean(np.abs(code - (cell + 0.5)) >= 0.5)),
-               "wrong_reconstruction": float(np.mean(cells(rec.astype(np.float32)) != cell)),
-               "nan": int(np.isnan(rec).sum() + np.isnan(code).sum()), "own_centre_mse": own_mse}
+               "ln_factor": math.log(factor) if nan == 0 else math.nan, "factor_minus_1": factor - 1,
+               "wrong_code": float(np.mean(np.abs(code - (cell + 0.5)) >= 0.5)) if nan == 0 else math.nan,
+               "wrong_reconstruction": float(np.mean(cells(rec.astype(np.float32)) != cell)) if nan == 0 else math.nan,
+               "nan": nan, "own_centre_mse": own_mse}
         rows.append(row)
         print(f"b = {b:2d}: test MSE {mse:.9f}, excess {mse - own_mse:+.3e}, factor - 1 {factor - 1:+.3e}, "
               f"wrong codes {row['wrong_code'] * len(test):.0f}, wrong reconstructions "
               f"{row['wrong_reconstruction'] * len(test):.0f}, NaN {row['nan']}", flush=True)
     OUT_DIR.mkdir(exist_ok=True)
-    with open(CSV_PATH, "w", newline="") as f:
+    with open(csv_path, "w", newline="") as f:
         writer = csv.DictWriter(f, list(rows[0]))
         writer.writeheader()
         writer.writerows(rows)
@@ -182,7 +198,8 @@ def plot(rows: list[dict]) -> None:
                  f"own-centre MSE: every sample replaced by its own cell's centre (exact theory 0.009820)"]
         if zero:
             lines.append(f"b = {zero[0]}–{zero[-1]}: no wrong code among the test samples (hollow, drawn at "
-                         f"1/{samples:,}); the remaining excess of {rows[-1]['excess_mse']:.2e} is the float32 rounding "
+                         f"1/{samples:,}); the remaining excess of {rows[-1]['excess_mse']:.2e} is the float32 "
+                         f"rounding "
                          f"of the cell centres")
         fig.suptitle("TwoInOne: sharpness of the initialization", x=0.07, y=0.985, ha="left", fontsize=13,
                      fontweight="semibold", color=TEXT_PRIMARY)
@@ -193,15 +210,91 @@ def plot(rows: list[dict]) -> None:
     print("saved", PNG_PATH)
 
 
-def load() -> list[dict]:
-    with open(CSV_PATH, newline="") as f:
+def load(csv_path: Path = CSV_PATH) -> list[dict]:
+    with open(csv_path, newline="") as f:
         return [{k: (int(v) if k in ("b", "a", "nan") else float(v)) for k, v in r.items()} for r in csv.DictReader(f)]
 
 
+def plot_wide(rows: list[dict]) -> None:
+    """factor - 1 and 1 - code in its cell over b, at the first chart's scale per unit of b and per decade; rows with
+    NaN are left out and the region where a overflows float32 is shaded."""
+    samples = train.TEST_SAMPLES
+    floor = 1 / samples
+    b_lo, b_hi = rows[0]["b"], rows[-1]["b"]
+    valid = [r for r in rows if r["nan"] == 0]
+    first_nan = next((r["b"] for r in rows if r["nan"] > 0), None)
+    zero = [r["b"] for r in valid if r["wrong_code"] == 0]
+    axes_w = INCH_PER_B * (b_hi - b_lo)
+    width = LEFT_INCH + axes_w + RIGHT_INCH
+    lo, hi = Y_DECADES
+    with rc_context(RC):
+        fig = Figure(figsize=(width, FIG_HEIGHT), dpi=150, facecolor=SURFACE)
+        ax = fig.add_axes((LEFT_INCH / width, AXES_BOTTOM, axes_w / width, AXES_TOP - AXES_BOTTOM))
+        ax.set_facecolor(SURFACE)
+        if first_nan is not None:
+            ax.axvspan(first_nan - 0.5, b_hi, color=GRIDLINE, alpha=0.6, zorder=0, linewidth=0)
+            ax.annotate(f"b ≥ {first_nan}: a = 2^b overflows float32 (max ≈ 2^128) in the decoder's biases a·k "
+                        f"(from b = 118) and the weights ±a (from b = 128); the model outputs NaN",
+                        (first_nan + 1, 10.0 ** (hi - 0.4)), va="top", fontsize=9, color=TEXT_SECONDARY)
+        for key in WIDE_SERIES:
+            label, color = SERIES[key]
+            bs = [r["b"] for r in valid]
+            ys = [max(r[key], floor) if key == "wrong_code" else r[key] for r in valid]
+            ax.plot(bs, ys, color=color, linewidth=1.8, label=label, zorder=3, solid_capstyle="round", clip_on=False)
+            filled = [(r["b"], y) for r, y in zip(valid, ys) if not (key == "wrong_code" and r[key] == 0)]
+            ax.plot([b for b, _ in filled], [y for _, y in filled], linestyle="none", marker="o", markersize=3.5,
+                    color=color, zorder=4, clip_on=False)
+            if key == "wrong_code" and zero:
+                ax.plot(zero, [floor] * len(zero), linestyle="none", marker="o", markersize=4,
+                        markerfacecolor=SURFACE, markeredgecolor=color, markeredgewidth=1.2, zorder=4, clip_on=False)
+            ax.annotate(label, (bs[-1], ys[-1]), xytext=(8, 0), textcoords="offset points", va="center",
+                        fontsize=8.5, color=TEXT_SECONDARY)
+        ax.axhline(1.0, color=AXIS, linewidth=1, linestyle=(0, (4, 3)), zorder=1)
+        ax.set_yscale("log")
+        ax.set_ylim(10.0 ** lo, 10.0 ** hi)
+        ax.yaxis.set_major_locator(LogLocator(base=10, numticks=hi - lo + 2))
+        ax.yaxis.set_major_formatter(FuncFormatter(plain))
+        ax.yaxis.set_minor_formatter(NullFormatter())
+        ax.set_xlim(b_lo, b_hi)
+        ax.set_xticks([b_lo] + [b for b in range(b_lo, b_hi + 1) if b % 10 == 0] + [b_hi])
+        ax.set_xticks(range(b_lo, b_hi + 1), minor=True)
+        ax.set_xlabel("b  (sharpness a = 2^b)", color=TEXT_SECONDARY)
+        ax.set_ylabel("Value (log scale)", color=TEXT_SECONDARY)
+        ax.grid(axis="y", which="major", color=GRIDLINE, linewidth=1)
+        ax.set_axisbelow(True)
+        for side in ("top", "right"):
+            ax.spines[side].set_visible(False)
+        for side in ("left", "bottom"):
+            ax.spines[side].set_color(AXIS)
+        ax.tick_params(which="both", colors=AXIS, labelcolor=TEXT_MUTED, length=0, pad=6)
+        legend = ax.legend(loc="lower left", bbox_to_anchor=(0, 1.01), ncol=2, frameon=False, borderaxespad=0,
+                           handlelength=2.2)
+        for text in legend.get_texts():
+            text.set_color(TEXT_SECONDARY)
+        lines = [f"initialization without training  ·  {samples:,} fixed test samples (seed {train.TEST_SEED})  ·  "
+                 f"factor: test MSE over the own-centre MSE (every sample replaced by its own cell's centre)  ·  "
+                 f"same scale per unit of b and per decade as comparisons/sharpness_init.png"]
+        if zero:
+            lines.append(f"b = {zero[0]}–{zero[-1]}: no wrong code among the test samples (hollow, drawn at "
+                         f"1/{samples:,}); the remaining factor − 1 of {valid[-1]['factor_minus_1']:.2e} is the "
+                         f"float32 rounding of the cell centres")
+        fig.suptitle("TwoInOne: sharpness of the initialization up to a = 2^256", x=LEFT_INCH / width, y=0.985,
+                     ha="left", fontsize=13, fontweight="semibold", color=TEXT_PRIMARY)
+        fig.text(LEFT_INCH / width, 0.94, "\n".join(lines), ha="left", va="top", fontsize=8.5, color=TEXT_SECONDARY,
+                 linespacing=1.5)
+        fig.savefig(WIDE_PNG_PATH, facecolor=SURFACE, pad_inches=0.25)
+    print("saved", WIDE_PNG_PATH, f"({width:.1f} x {FIG_HEIGHT} in)")
+
+
 if __name__ == "__main__":
-    # "plot": redraw from the CSV without recomputing.
-    if sys.argv[1:] == ["plot"]:
+    args = sys.argv[1:]
+    if args == ["plot"]:
         plot(load())
+    elif args == ["plot-wide"]:
+        plot_wide(load(WIDE_CSV_PATH))
+    elif args[:1] == ["wide"]:
+        lo_b, hi_b = (int(args[1]), int(args[2])) if len(args) > 2 else (7, 256)
+        plot_wide(compute(lo_b, hi_b, WIDE_CSV_PATH))
     else:
-        lo_b, hi_b = (int(sys.argv[1]), int(sys.argv[2])) if len(sys.argv) > 2 else (7, 40)
+        lo_b, hi_b = (int(args[0]), int(args[1])) if len(args) > 1 else (7, 40)
         plot(compute(lo_b, hi_b))
