@@ -36,9 +36,21 @@ The encoder has 21,121 parameters, the decoder 10,242, together 31,363.
 
 Let a be the sharpness, let g be the inverse CDF of the standard Gaussian, and let f(i, j) = 32i + j be the lexicographic ordering of the 32×32 grid.
 
-**The default is a = 2²⁴ = 16,777,216** (since f20a65e; before, a = 128). It is the smallest power of two at which none of the 16,384 fixed test samples gets a wrong code (see "Sharpness of the initialization" below).
-- **At the default,** the untrained model scores test MSE 0.010363658, which is the MSE of replacing every sample by its own cell's centre, up to float32 rounding of the centres. All codes and all reconstructions lie in their cells.
-- **Gradients:** they are exactly 0 everywhere except in the decoder's output layer, step 2.6. On a batch of 256, 468 of its 2,048 weights and both biases get gradients. So training can only move the decoder's outputs: 40 Adam steps at lr 1e-4 lowered the test MSE from 0.0103637 to 0.0103605.
+**The default is a = 2¹⁰ = 1,024** (since a2acba3; before: a = 128, then a = 2²⁴ from f20a65e).
+- **The trade-off:** a larger a starts closer to the own-centre MSE: no test sample gets a wrong code from 2²⁴ on (see "Sharpness of the initialization" below). But the steps then saturate, and the gradients vanish.
+- **Gradient density by a,** at the initialization over 50 batches of 256:
+
+  | a | Encoder gradient nonzero in | Mean nonzero encoder entries per batch |
+  |---|---|---|
+  | 2¹⁰ | 100% of batches | 239 |
+  | 2¹¹ | 68% | 48 |
+  | 2¹² | 26% | 9 |
+  | 2¹³ | 6% | 1.5 |
+  | 2¹⁴ and larger | none | 0 |
+
+  At 2²⁴ only the decoder's output layer (step 2.6) gets gradients.
+- **Why the encoder needs two coincidences:** an encoder parameter only gets a gradient if a sample lies within the encoder's soft band around a cell edge (about 88/a wide; beyond it e^(−|u|) underflows in float32), *and* its blended code lies within the decoder's band around an integer. Otherwise the decoder's slope dŷ/dcode is exactly 0.
+- **At the default 2¹⁰,** the untrained model scores test MSE 0.069525, with 92.91% of codes in their cell. Every part of the model gets nonzero gradients, but few and small: on one batch, 83 of the 4,096 shifts of step 1.3, with a largest encoder gradient of about 1.4e-6.
 - **Older measurements:** everything below that was measured before f20a65e, including all training runs, used a = 128.
 
 | Step | Initialization |
