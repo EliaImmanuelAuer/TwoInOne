@@ -10,15 +10,23 @@ constant zeros inserted after exp (C = 128 in the encoder, 0 in the decoder):
     x.4  1/z                        R^{k x S} -> R^{k x S}
     x.5  product of the k values at each position
                                     R^{k x S} -> R^S
-    x.6  fully connected affine     R^S       -> R^m
+    x.6  fully connected affine of the normalized products: sum_p z_p w_p / sum_p z_p + bias
+                                    R^S       -> R^m
 
 with (n, k, S, m) = (2, 4, 32 x 32, 1) for the encoder and (1, 2, 1024, 2) for the decoder. Since x.1 is fully
 connected and x.3 pointwise, which values x.5 groups together only relabels units; it multiplies the k values along
 the first axis.
 
-There is no clamping. Steps x.2 to x.4 together compute 1/(s exp(u) + b) (s, b: scale and shift of x.3); where u > 0
-they use the identical exp(-u)/(s + b exp(-u)), so exp never overflows and the gradient stays finite (plain exp
-overflows in float32 above about 88.7, and backward then computes 0 * inf = NaN). 1/z can still divide by zero.
+The normalization in x.6 makes the output a weighted average of the weights w_p (plus the bias): a common factor of
+all products cancels, so, e.g., inside an encoder cell the code no longer scales with 1/(b1 b2 b3 b4) of step 1.3.
+
+There is no clamping. Steps x.2 to x.6 are computed in the log domain: step x.4 gives z = 1/(s exp(u) + b) (s, b: scale
+and shift of x.3), so log z = -u - log(s + b exp(-u)) where u > 0 and log z = -log(s exp(u) + b) elsewhere (exp only
+sees -|u|, so it never overflows; plain exp overflows in float32 above about 88.7, and backward then computes
+0 * inf = NaN). Step x.5's product becomes the sum of the log z, and the normalization of x.6 a softmax over the
+positions, so it never computes 0/0. A plain division would: at the initialization every decoder product underflows to
+exactly 0 in float32 for codes <= -0.7 or >= 1024.7. The log needs s exp(u) + b > 0, i.e. it holds while scales and
+shifts are positive; otherwise the result is NaN.
 
 Initialization (AutoEncoder), with a = SHARPNESS = 128, g the inverse CDF of the standard Gaussian, and
 f(i, j) = 32 i + j the lexicographic ordering of the 32 x 32 grid:
@@ -27,10 +35,11 @@ f(i, j) = 32 i + j the lexicographic ordering of the 32 x 32 grid:
          except where this would be -inf (i = 0, i = 31, j = 0, j = 31 in the respective value): there step 1.2
          inserts a constant 0 instead, and step 1.1 has no output
     1.3  z -> z + 1
-    1.6  sum_{i,j} z_{i,j} (f(i, j) + 1/2)
+    1.6  sum_{i,j} z_{i,j} (f(i, j) + 1/2) / sum_{i,j} z_{i,j}
     2.1  c -> (-a (c - k), -a ((k+1) - c)) at k
     2.3  z -> z + 1
-    2.6  sum_k z_k g((f^{-1}(k) + 1/2) / 32), with g applied to i and j separately: output 1 from i, output 2 from j
+    2.6  sum_k z_k g((f^{-1}(k) + 1/2) / 32) / sum_k z_k, with g applied to i and j separately: output 1 from i,
+         output 2 from j
 
 After exp, +1 and 1/z, each value is a logistic step, so the encoder's product at (i, j) is a soft indicator of the
 cell [g(i/32), g((i+1)/32)] x [g(j/32), g((j+1)/32)] and the encoder outputs about f(i, j) + 1/2; the decoder's
@@ -100,24 +109,22 @@ class ExpReciprocalProduct(nn.Module):
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         """x: (batch, in_features) -> (batch, out_features)."""
         u = self.inner(x)  # x.1
-        # x.2 to x.4: 1/(s exp(u) + b), computed as exp(-u)/(s + b exp(-u)) where u > 0, so exp never overflows.
-        # Numerator and denominator are selected separately (not two whole quotients), so a pole in the unused
-        # branch cannot make the gradient NaN; -|u| is taken with where, since abs has gradient 0 at u = 0.
+        # x.2 to x.4 in the log domain: log z = -u - log(s + b exp(-u)) where u > 0, -log(s exp(u) + b) elsewhere.
+        # The two denominators are selected before the log (not two whole results), so the unused branch cannot make
+        # the gradient NaN; -|u| is taken with where, since abs has gradient 0 at u = 0.
         e = torch.exp(torch.where(u > 0, -u, u))  # exp(-|u|) <= 1
         if self.source is not None:
             # Insert the constant zeros of x.2. With u = 0 and e = 0 there, the u <= 0 branch below gives
-            # 1/(s * 0 + b), exactly x.3 and x.4 applied to a constant 0.
+            # log z = -log(s * 0 + b), exactly x.3 and x.4 applied to a constant 0.
             u = InsertZeros.apply(u, self.source, self.active_positions)
             e = InsertZeros.apply(e, self.source, self.active_positions)
         u, e = u.view(-1, *self.shape), e.view(-1, *self.shape)
         positive = u > 0
-        numerator = torch.where(positive, e, torch.ones_like(e))
         denominator = torch.where(positive, self.scale + self.shift * e, self.scale * e + self.shift)
-        z = numerator / denominator
-        product = z[:, 0]  # x.5
-        for k in range(1, self.shape[0]):
-            product = product * z[:, k]
-        return self.outer(product.flatten(1))  # x.6
+        log_z = torch.where(positive, -u, torch.zeros_like(u)) - torch.log(denominator)
+        log_product = log_z.sum(1).flatten(1)  # x.5: log of the product of the k values at each position
+        weights = torch.softmax(log_product, dim=1)  # x.6: products / their sum
+        return nn.functional.linear(weights, self.outer.weight) + self.outer.bias
 
 
 def gaussian_quantile(p: torch.Tensor) -> torch.Tensor:
