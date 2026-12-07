@@ -111,6 +111,16 @@ All values, including ln(factor), are in [comparisons/sharpness_init.csv](compar
 - **Float32 doesn't break anything up to b = 40.** Since a = 2^b, multiplying by a is exact in float32, and no NaN occurs.
 - **Training is untested at larger a.** Each parameter's effect is then confined to a narrower band, so sensitivities grow and fewer samples per step fall into a band. Beyond b ≈ 24 the steps are effectively hard, and their gradients are 0 almost everywhere.
 
+**Up to b = 256:** `python analysis/sharpness_init.py wide` computes b = 7…256 ([comparisons/sharpness_init_256.csv](comparisons/sharpness_init_256.csv)) and draws factor − 1 and 1 − code in its cell. The chart uses the same scale per unit of b and per decade as the chart above, so it is wider (63.6 × 6.6 inches): [comparisons/sharpness_init_256.png](comparisons/sharpness_init_256.png).
+
+- **Float32 limit:** the model as defined only exists in float32 up to b = 118. float32's largest value is about 2¹²⁸.
+  - The decoder's biases a·k (k up to 1,024 = 2¹⁰) overflow from b = 118. At b = 118 only the last one is −∞, and that factor is then exactly 1, so the results are still correct.
+  - From b = 119 more of them are infinite, and the reconstructions are NaN.
+  - From b = 128 the weights ±a overflow too, and the codes are NaN as well.
+  - The chart shades b ≥ 119.
+- **b = 24 to 118:** the values are constant at the float32 floor described above.
+- **Higher b would need** float64, which DirectML doesn't support, or clamping, which the model deliberately avoids.
+
 ## Training
 
 [train.py](train.py) trains the auto-encoder on the GPU:
