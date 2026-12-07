@@ -258,6 +258,28 @@ Run [2026-12-07_22-54-54](runs/2026-12-07_22-54-54) has the same settings as the
   - The x values behind a code stay in its row or the neighbouring ones, so x hardly moves.
   - The difference between a cell's quantile centre and its Gaussian conditional mean is at most 0.022 cell widths, so it doesn't explain the shift.
 
+### 20 epochs with sharpness a = 2¹⁰, Adam 1e-4
+
+Run [2026-12-08_00-14-21](runs/2026-12-08_00-14-21) has the same settings as the previous run, apart from the new default sharpness a = 2¹⁰ instead of 128 (`model.py` at 4f8f830): Adam 1e-4 on all parameters, 20 epochs of 400 steps, batch 256. It took 12.0 minutes.
+
+![Test and training MSE, and the shares of test samples in their own cell, per epoch](runs/2026-12-08_00-14-21/training.png)
+
+| Epoch | Test MSE | Code in its cell | Reconstruction in its cell |
+|---|---|---|---|
+| 0 (initialization) | 0.069525 | 92.91% | 92.91% |
+| 5 | 0.069216 | 92.93% | 92.92% |
+| 10 | 0.068778 | 92.93% | 92.92% |
+| 20 | 0.067757 | 92.91% | 92.90% |
+
+- **The start is much better than with a = 128:** test MSE 0.0695 against 0.4366 (0.3745 even after 20 epochs there). It is still 6.5 times the own-centre MSE on these samples (0.010364).
+- **Training improves it only a little:** −2.5% over 20 epochs, still falling slowly. The share of codes in their cell stays at 92.9%, so the cell edges don't move noticeably.
+- **The training MSE (0.062–0.066) is lower than the test MSE.** It is measured on fresh samples, and the fixed test set happens to be somewhat harder: its own-centre MSE is 0.010364, against 0.009820 in theory.
+- **What moved:** every parameter moved a little (medians 0.002–0.005). The largest changes are in the decoder's output layer, step 2.6, up to 0.079.
+  - **x outputs (from row i)** of the outer rows moved outward, toward the Gaussian mean of their cells. Their mean distance to it fell from 0.098 to 0.033. Of the 164 x weights that moved by more than 0.005, 94.5% moved away from 0.
+  - **y outputs (from column j) moved toward 0:** 96.7% of the 824 y weights that moved by more than 0.005. Their mean |value| fell from 0.791 to 0.772. This is the same regression to the mean as in the a = 128 run, now caused by the 7% of samples with wrong codes.
+  - **Cell edges hardly moved.** Changes of about 0.02 in step 1.1's weights (±1,024) and biases (up to 1,907) shift the edges by only about 2e-5.
+  - **Large decoder biases can't move at all.** Step 2.1's biases reach 1.05e6, where float32 numbers are about 0.06–0.12 apart.
+
 ## Requirements
 
 Python 3.12 with the packages in [requirements.txt](requirements.txt):
