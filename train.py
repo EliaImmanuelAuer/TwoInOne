@@ -140,7 +140,8 @@ def main() -> None:
              "seconds": round(time.perf_counter() - epoch_start, 1), "samples_seen": samples_seen,
              "timestamp": datetime.now().isoformat(timespec="seconds")})
 
-    torch.save(model.state_dict(), run_dir / "model.pt")
+    # CPU copies: DirectML tensors are pickled in a form that torch.load(weights_only=True) rejects.
+    torch.save({k: v.detach().cpu() for k, v in model.state_dict().items()}, run_dir / "model.pt")
     plot_training_log(log_path, run_dir / "training.png")
     print(f"done in {(time.perf_counter() - start) / 60:.1f} min: {run_dir}", flush=True)
 
