@@ -280,6 +280,26 @@ Run [2026-12-08_00-14-21](runs/2026-12-08_00-14-21) has the same settings as the
   - **Cell edges hardly moved.** Changes of about 0.02 in step 1.1's weights (±1,024) and biases (up to 1,907) shift the edges by only about 2e-5.
   - **Large decoder biases can't move at all.** Step 2.1's biases reach 1.05e6, where float32 numbers are about 0.06–0.12 apart.
 
+### 20 epochs with sharpness a = 2¹⁰, Adam 1e-3
+
+Run [2026-12-08_08-14-18](runs/2026-12-08_08-14-18) is the same as the previous run, but with learning rate 1e-3 instead of 1e-4. train.py's default stays at 1e-4; a runner set 1e-3, and `config.json` records it. It took 12.5 minutes.
+
+![Test and training MSE, and the shares of test samples in their own cell, per epoch](runs/2026-12-08_08-14-18/training.png)
+
+| Epoch | Test MSE | Code in its cell | Reconstruction in its cell |
+|---|---|---|---|
+| 0 (initialization) | 0.069525 | 92.91% | 92.91% |
+| 3 (lowest MSE) | 0.067380 | 92.84% | 90.53% |
+| 10 | 0.069943 | 92.63% | 86.00% |
+| 20 | 0.071185 | 92.63% | 84.35% |
+
+- **The larger learning rate makes the model worse.** The test MSE reached its lowest value of 0.06738 after epoch 3, then fluctuated between 0.0693 and 0.0715. After 20 epochs it was 0.0712, above the start (0.0695) and above the 1e-4 run (0.0678).
+- **Every parameter moved about 10 times as far as at 1e-4:** medians of about 0.03 instead of 0.003, and up to about 0.2.
+- **Reconstructions leave their cells.** The share of codes in their cell fell only slightly (92.9% → 92.6%), but reconstructions fell to 84.4%. At the end of the run:
+  - **y outputs (step 2.6) shrank toward 0:** 87.4% of the 888 y weights that moved by more than 0.005 moved toward 0, and the mean |y| fell from 0.791 to 0.759 (at 1e-4: 0.772). For 7.6% of the inner columns, the y output moved by more than half a cell width, so samples there are reconstructed in the neighbouring cell.
+  - **x outputs improved slightly:** their mean distance to the cells' Gaussian means fell from 0.0071 to 0.0054. No inner x output left its cell.
+- **Comparison:** at a = 2¹⁰, lr 1e-4 is the better choice of the two. The steps of 1e-3 are too coarse for the decoder's output layer and make the test MSE jump from epoch to epoch.
+
 ## Requirements
 
 Python 3.12 with the packages in [requirements.txt](requirements.txt):
