@@ -11,20 +11,24 @@
 | x.3 | R^{4×32×32} → R^{4×32×32} | R^{2×1024} → R^{2×1024} | pointwise affine a·z + b | 2 × 4×32×32 = 8,192 / 2 × 2×1024 = 4,096 |
 | x.4 | R^{4×32×32} → R^{4×32×32} | R^{2×1024} → R^{2×1024} | 1/z | 0 |
 | x.5 | R^{4×32×32} → R^{32×32} | R^{2×1024} → R^{1024} | product of the k values at each position | 0 |
-| x.6 | R^{32×32} → R | R^{1024} → R² | fully connected affine of the normalized products: Σ_p z_p w_p / Σ_p z_p + bias | 32×32 + 1 = 1,025 / 2 × (1024 + 1) = 2,050 |
+| x.6 | R^{32×32} → R | R^{1024} → R² | fully connected affine | 32×32 + 1 = 1,025 / 2 × (1024 + 1) = 2,050 |
 
 The encoder has 21,121 parameters, the decoder 10,242, together 31,363.
 
 - **Grouping in x.5:** x.5 multiplies the k values along the first axis. Because x.1 is fully connected and x.3 is pointwise, any other way of grouping the values would only relabel the units.
-- **Normalization in x.6** (since 31b32f3): x.6 divides the weighted sum of the products by their sum, so its output is a weighted average of its weights w_p, plus the bias. A common factor of all products cancels.
-  - Inside encoder cell (i, j), the products are about 1/(b₁b₂b₃b₄) for that cell (b: the shifts of x.3) and about 0 elsewhere. Without the division the code would be (f(i, j) + ½)/(b₁b₂b₃b₄). With it, the code is f(i, j) + ½ whatever the shifts are.
-  - ∂output/∂z_p = (w_p − output)/Σ z. For the cell a sample is in, w_p ≈ output, so this is about 0. For a neighbouring cell it is the difference of the two cell values (1 in j, 32 in i), and neighbours matter only near the shared edge.
-  - Measured at the initialization: making all encoder shifts 3% larger moves the codes by a median of 0.020 (99th percentile 0.092). Without the division it was 52 (111).
-- **Log domain:** steps x.2 to x.6 are computed with logarithms. Step x.4 gives z = 1/(s·eᵘ + b), where s and b are the scale and shift of x.3.
-  - So log z = −u − log(s + b·e⁻ᵘ) where u > 0, and log z = −log(s·eᵘ + b) elsewhere. exp never sees a positive argument and can't overflow; plain exp overflows in float32 above about 88.7, and backward then computes 0 · ∞ = NaN.
-  - x.5's product becomes a sum of log z, and x.6's normalization a softmax over the positions.
-  - This never computes 0/0. A plain division would: at the initialization every decoder product underflows to exactly 0 in float32 for codes ≤ −0.7 or ≥ 1,024.7. With the softmax, codes beyond the range give the edge cell's centre (±2.153875, measured up to ±10⁶).
-  - The model picks the two denominators before taking the log (instead of picking between two finished results), so the unused branch can't turn the gradient into NaN. It takes −|u| with `where`, not `abs`, because `abs` has gradient 0 at u = 0.
+- **Rescaled encoder shifts** (since 9846792; they replace the normalization of steps 1.6 and 2.6 used from 31b32f3 to 4a7ee2f). The encoder's step-1.3 shifts are stored as b = b₀ + δ/(4(f + ½)) at cell (i, j), with f = f(i, j) = 32i + j.
+  - **Parameters:** b₀ = 1 is a fixed buffer, and δ is trained, starting at 0. Mathematically this is b = b'/(4(f + ½)), with b' stored as offset plus trainable part. b' would reach about 4,094, where float32 numbers are up to 4.9e-4 apart and Adam steps of 1e-4 would be lost.
+  - **Why:** inside cell (i, j) the code is (f + ½)/(b₁b₂b₃b₄). So per shift its squared slope is about (f + ½)², up to about 10⁶ for f ≈ 1,000. Per δ it is about 1/16, the same in every cell.
+  - **Measured (code sensitivity per cell, a = 2¹⁰):** 2.3e-4 in every region of the grid, against 9.5 (row 1) to 3,580 (row 30) without the rescaling. An Adam step δ moves the code inside a cell by δ/4.
+  - **What it doesn't do:** the shifts still move the codes inside their own cells, just evenly and slowly. With the normalization that effect was exactly 0.
+  - **The other parameters of steps 1.1 and 1.3 are not rescaled.** Without the normalization, their rare samples near cell edges move the code by (f + ½) times the edge's slope. Their largest sensitivities are therefore much higher than with the normalization: step-1.1 weights up to 5.8e4 (normalized: 83), step-1.3 scales up to 2.2e4 (normalized: 32).
+  - **Checks:**
+    - At a = 2¹⁰ the outputs on DirectML are bit-identical to c952ed9 (no normalization, no rescaling).
+    - The δ gradients equal the old shift gradients divided by 4(f + ½), within 6e-14.
+    - `gradcheck` passes in float64.
+    - Memory stays at 538–540 MB during training with evaluations.
+  - **Decoder:** its shift parameter is now called `shift_param`, and it is not rescaled. Weights saved before 9846792 are refused on loading.
+- **Overflow-free form:** steps x.2 to x.4 together compute 1/(s·eᵘ + b). Where u > 0 the model uses the identical form e⁻ᵘ/(s + b·e⁻ᵘ), so exp never sees a positive argument and can't overflow. The model picks the numerator and the denominator separately and divides once, and it takes −|u| with `where` (not `abs`, which has gradient 0 at u = 0).
 - **Constant zeros:** the encoder's 128 constant zeros are the values at the edge of the grid: value 1 at i = 0, value 2 at i = 31, value 3 at j = 0 and value 4 at j = 31 (counting the four values from 1). These are the values whose step-1.1 bias would be −∞ under the initialization below.
   - x.1 produces only the other 3,968 values, in row-major order.
   - x.3 stays complete. Its 128 scales at the constant zeros multiply 0, so they have no effect and their gradient is exactly 0. The shifts b there still matter, since the factor becomes 1/b.
@@ -34,7 +38,7 @@ The encoder has 21,121 parameters, the decoder 10,242, together 31,363.
   - **For Adam** this is the same as a 32 times larger learning rate for these weights: one step moves w by about 32 × lr.
   - **Old weight files:** the factor is stored as a buffer (`weight_scale`, 1 in the encoder). Weights saved before this change are therefore refused on loading, instead of loading with 32-fold outputs.
   - **Checks:** on DirectML the outputs are bit-identical to before, and the gradients of the stored step-2.6 weights are exactly 32 times the old ones.
-- **No clamping:** nothing is clamped. The log needs s·eᵘ + b > 0, which holds as long as the scales and shifts of x.3 are positive; otherwise the output is NaN.
+- **No clamping:** nothing is clamped. 1/z can divide by zero if s·eᵘ + b = 0.
 - **GPU:** the model runs on the GPU with torch-directml, without falling back to the CPU in forward or backward.
 
 ## Initialization
@@ -55,17 +59,17 @@ Let a be the sharpness, let g be the inverse CDF of the standard Gaussian, and l
 
   At 2²⁴ only the decoder's output layer (step 2.6) gets gradients.
 - **Why the encoder needs two coincidences:** an encoder parameter only gets a gradient if a sample lies within the encoder's soft band around a cell edge (about 88/a wide; beyond it e^(−|u|) underflows in float32), *and* its blended code lies within the decoder's band around an integer. Otherwise the decoder's slope dŷ/dcode is exactly 0.
-- **At the default 2¹⁰,** the untrained model scores test MSE 0.069525, with 92.91% of codes in their cell. Every part of the model gets nonzero gradients, but few and small: on one batch, 83 of the 4,096 shifts of step 1.3, with a largest encoder gradient of about 1.4e-6.
+- **At the default 2¹⁰,** the untrained model scores test MSE 0.069525, with 92.91% of codes in their cell. With and without the normalization the value is the same. With the normalization, every part of the model got nonzero gradients, but few and small: on one batch, 83 of the 4,096 shifts of step 1.3, with a largest encoder gradient of about 1.4e-6. The gradient-density table above was also measured with the normalization.
 - **Older measurements:** everything below that was measured before f20a65e, including all training runs, used a = 128.
 
 | Step | Initialization |
 |---|---|
 | 1.1 | (x, y) ↦ (−a(x − g(i/32)), −a(g((i+1)/32) − x), −a(y − g(j/32)), −a(g((j+1)/32) − y)) at position (i, j), for the 3,968 values that aren't constant zeros |
 | 1.3 | z ↦ z + 1 |
-| 1.6 | Σ_{i,j} z_{i,j} (f(i, j) + ½) / Σ_{i,j} z_{i,j} |
+| 1.6 | Σ_{i,j} z_{i,j} (f(i, j) + ½) |
 | 2.1 | c ↦ (−a(c − k), −a((k+1) − c)) at position k |
 | 2.3 | z ↦ z + 1 |
-| 2.6 | Σ_k z_k g((f⁻¹(k) + ½)/32) / Σ_k z_k, with g applied to i and j separately: the first output from i, the second from j |
+| 2.6 | Σ_k z_k g((f⁻¹(k) + ½)/32), with g applied to i and j separately: the first output from i, the second from j |
 
 **What this does.** After exp, +1 and 1/z, every value is a logistic step 1/(1 + e^u). In the encoder, the product at (i, j) is then a soft indicator of the cell [g(i/32), g((i+1)/32)] × [g(j/32), g((j+1)/32)] of a grid of Gaussian quantiles, so the code is about f(i, j) + ½. In the decoder, the product at k is a soft indicator of (k, k+1), which maps the code back to the middle of the cell (in quantile terms).
 
