@@ -21,7 +21,12 @@ with b0 a fixed buffer (the initial shift, 1) and delta trained (starting at 0).
 b' = 4 (f + 1/2) b0 + delta, stored as offset plus trainable part so that float32 keeps small steps of delta (b' would
 reach ~4,094, where float32 numbers are up to 4.9e-4 apart). Inside cell (i, j) the code is (f + 1/2) / (b1 b2 b3 b4),
 so the squared slope of the code with respect to b is about (f + 1/2)^2 per shift; with respect to delta it is about
-1/16, the same in every cell. (Until 2026-12-08 steps 1.6 and 2.6 normalized by the sum of the products instead.)
+1/16, the same in every cell. The decoder's step-2.3 shifts likewise: b = b0 + delta / (2 |g_k|) at decoder cell k,
+|g_k| = sqrt(g_x^2 + g_y^2) of the cell's output (its two step-2.6 weights at the initialization, 0.055 to 3.05);
+inside the cell the outputs are g_k / (b1 b2), so per delta the summed squared slope is about 1/4 in every cell. The
+constant is the number of values multiplied per position (4 in the encoder, 2 in the decoder): moving all shifts of a
+cell together by one unit moves its output by one unit. (Until 2026-12-08 steps 1.6 and 2.6 normalized by the sum of
+the products instead.)
 
 There is no clamping. Steps x.2 to x.4 together compute 1/(s exp(u) + b) (s, b: scale and shift of x.3); where u > 0
 they use the identical exp(-u)/(s + b exp(-u)), so exp never overflows and the gradient stays finite (plain exp
@@ -180,11 +185,21 @@ def encoder_constant_zero() -> torch.Tensor:
     return mask
 
 
+def decoder_shift_divisor() -> torch.Tensor:
+    """2 |g_k| for both step-2.3 shifts of decoder cell k, |g_k| the length of the cell's centre
+    (g((i+1/2)/n), g((j+1/2)/n)), (i, j) = f^{-1}(k)."""
+    n = ENCODER_POSITIONS[0]
+    k = torch.arange(n * n, dtype=torch.float64)
+    i, j = torch.div(k, n, rounding_mode="floor"), torch.remainder(k, n)
+    length = torch.hypot(gaussian_quantile((i + 0.5) / n), gaussian_quantile((j + 0.5) / n))
+    return (DECODER_FACTORS * length).float().expand(DECODER_FACTORS, n * n).clone()
+
+
 def encoder_shift_divisor() -> torch.Tensor:
-    """4 (f(i, j) + 1/2) for each of the four step-1.3 shifts of cell (i, j)."""
+    """4 (f(i, j) + 1/2) for each of the four step-1.3 shifts of cell (i, j) (4: values multiplied per position)."""
     n = ENCODER_POSITIONS[0]
     value = torch.arange(n * n, dtype=torch.float32).view(n, n) + 0.5
-    return (4 * value).expand(ENCODER_FACTORS, n, n).clone()
+    return (ENCODER_FACTORS * value).expand(ENCODER_FACTORS, n, n).clone()
 
 
 @torch.no_grad()
@@ -246,7 +261,7 @@ class AutoEncoder(nn.Module):
         self.encoder = ExpReciprocalProduct(2, 1, ENCODER_FACTORS, ENCODER_POSITIONS, encoder_constant_zero(),
                                             shift_divisor=encoder_shift_divisor())
         self.decoder = ExpReciprocalProduct(1, 2, DECODER_FACTORS, DECODER_POSITIONS,
-                                            weight_scale=DECODER_WEIGHT_SCALE)
+                                            weight_scale=DECODER_WEIGHT_SCALE, shift_divisor=decoder_shift_divisor())
         init_encoder(self.encoder)
         init_decoder(self.decoder)
 
