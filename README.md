@@ -293,7 +293,7 @@ Run [2026-12-08_08-14-18](runs/2026-12-08_08-14-18) is the same as the previous 
 | 10 | 0.069943 | 92.63% | 86.00% |
 | 20 | 0.071185 | 92.63% | 84.35% |
 
-- **The larger learning rate makes the model worse.** The test MSE reached its lowest value of 0.06738 after epoch 3, then fluctuated between 0.0693 and 0.0715. After 20 epochs it was 0.0712, above the start (0.0695) and above the 1e-4 run (0.0678).
+- **The larger learning rate makes the model worse.** The test MSE reached its lowest value of 0.06738 after epoch 3, then fluctuated between 0.0686 and 0.0715. After 20 epochs it was 0.0712, above the start (0.0695) and above the 1e-4 run (0.0678).
 - **Every parameter moved about 10 times as far as at 1e-4:** medians of about 0.03 instead of 0.003, and up to about 0.2.
 - **Reconstructions leave their cells.** The share of codes in their cell fell only slightly (92.9% → 92.6%), but reconstructions fell to 84.4%. At the end of the run:
   - **y outputs (step 2.6) shrank toward 0:** 87.4% of the 888 y weights that moved by more than 0.005 moved toward 0, and the mean |y| fell from 0.791 to 0.759 (at 1e-4: 0.772). For 7.6% of the inner columns, the y output moved by more than half a cell width, so samples there are reconstructed in the neighbouring cell.
