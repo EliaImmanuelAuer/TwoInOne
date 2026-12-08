@@ -29,6 +29,11 @@ The encoder has 21,121 parameters, the decoder 10,242, together 31,363.
   - x.1 produces only the other 3,968 values, in row-major order.
   - x.3 stays complete. Its 128 scales at the constant zeros multiply 0, so they have no effect and their gradient is exactly 0. The shifts b there still matter, since the factor becomes 1/b.
   - The zeros are inserted with a small autograd function whose backward is an `index_select`. Autograd's own backward of `index_select` is `index_add`, which DirectML runs on the CPU.
+- **Step 2.6's weights are stored divided by 32** (since 4a7ee2f). The model uses w = 32·φ and trains φ = w/32. The function is unchanged, and so are the parameter counts.
+  - **Why:** each weight w_{o,k} moves output o of the samples coded into cell k with slope 1, and that's about 1/1,024 of the samples. So its sensitivity, the mean squared slope of the output, is about 1/1,024: the share of codes in cell k, exactly, as measured. With the factor 32, φ's sensitivity is about 1 (measured median 0.94), like step 2.6's biases.
+  - **For Adam** this is the same as a 32 times larger learning rate for these weights: one step moves w by about 32 × lr.
+  - **Old weight files:** the factor is stored as a buffer (`weight_scale`, 1 in the encoder). Weights saved before this change are therefore refused on loading, instead of loading with 32-fold outputs.
+  - **Checks:** on DirectML the outputs are bit-identical to before, and the gradients of the stored step-2.6 weights are exactly 32 times the old ones.
 - **No clamping:** nothing is clamped. The log needs s·eᵘ + b > 0, which holds as long as the scales and shifts of x.3 are positive; otherwise the output is NaN.
 - **GPU:** the model runs on the GPU with torch-directml, without falling back to the CPU in forward or backward.
 
