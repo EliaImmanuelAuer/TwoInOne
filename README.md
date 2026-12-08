@@ -27,11 +27,13 @@ The encoder has 21,121 parameters, the decoder 10,242, together 31,363.
     - The δ gradients equal the old shift gradients divided by 4(f + ½), within 6e-14.
     - `gradcheck` passes in float64.
     - Memory stays at 538–540 MB during training with evaluations.
-  - **Decoder** (since 9f1f5dc): its step-2.3 shifts are stored the same way, as b = 1 + δ/(2|g_k|).
-    - **The factor:** |g_k| = √(g_x² + g_y²) is the length of decoder cell k's output, from 0.055 (middle) to 3.05 (corners). Inside the cell the outputs are g_k/(b₁b₂), so per δ the squared slope, summed over both outputs, is about 1/4 in every cell.
-    - **Measured:** median sensitivity 2.41e-4 = 1/4 × 1/1,024. The range of 5.9e-5 to 5.3e-4 only reflects how many samples land in each cell. Before, the median was 1.3e-3, with a 12-fold spread that depended on the cell.
-  - **The constants 4 and 2** are the number of values multiplied per position in the encoder and the decoder. Then moving all shifts of a cell together by one unit of δ moves its output by one unit, in every cell.
-  - **Old weight files:** weights saved before 9846792 (encoder) or before the decoder change are refused on loading.
+  - **Decoder** (since 5063fce): its step-2.3 shifts are stored the same way, as b = 1 + δ/(|g_k|/32).
+    - **The factor:** |g_k| = √(g_x² + g_y²) is the length of decoder cell k's output, from 0.055 (middle) to 3.05 (corners). Inside the cell the outputs are g_k/(b₁b₂), so one δ moves them by 32 for the samples coded into cell k.
+    - **Sensitivity:** those samples are about 1/1,024 of all samples, so averaged over all samples each δ's sensitivity is about 32²/1,024 = 1. Measured median 0.99, with a range of 0.24–2.2 that only reflects how many samples land in each cell.
+    - **History:** from 9f1f5dc the constant was 2 (the number of values multiplied per position). That gave sensitivity 1/4 × 1/1,024 = 2.4e-4. Before that the decoder shifts weren't rescaled at all: median 1.3e-3, with a 12-fold spread that depended on the cell.
+    - **Caution for training:** in the middle cell (|g_k| = 0.055), one Adam step of 1e-4 changes b by about 6%. About 17 steps in the same direction would bring b near 0, where 1/z has its pole.
+  - **The encoder's constant 4** is the number of values multiplied per position. Then moving all four shifts of a cell together by one unit of δ moves its code by one unit, in every cell.
+  - **Old weight files:** the divisors are stored in the state dict, so weights saved between 9f1f5dc and 5063fce still load, with their own divisor. Weights from before 9846792 (encoder rescaling) or 9f1f5dc (decoder rescaling) are refused.
 - **Overflow-free form:** steps x.2 to x.4 together compute 1/(s·eᵘ + b). Where u > 0 the model uses the identical form e⁻ᵘ/(s + b·e⁻ᵘ), so exp never sees a positive argument and can't overflow. The model picks the numerator and the denominator separately and divides once, and it takes −|u| with `where` (not `abs`, which has gradient 0 at u = 0).
 - **Constant zeros:** the encoder's 128 constant zeros are the values at the edge of the grid: value 1 at i = 0, value 2 at i = 31, value 3 at j = 0 and value 4 at j = 31 (counting the four values from 1). These are the values whose step-1.1 bias would be −∞ under the initialization below.
   - x.1 produces only the other 3,968 values, in row-major order.
