@@ -10,23 +10,22 @@ constant zeros inserted after exp (C = 128 in the encoder, 0 in the decoder):
     x.4  1/z                        R^{k x S} -> R^{k x S}
     x.5  product of the k values at each position
                                     R^{k x S} -> R^S
-    x.6  fully connected affine of the normalized products: sum_p z_p w_p / sum_p z_p + bias
-                                    R^S       -> R^m
+    x.6  fully connected affine     R^S           -> R^m
 
 with (n, k, S, m) = (2, 4, 32 x 32, 1) for the encoder and (1, 2, 1024, 2) for the decoder. Since x.1 is fully
 connected and x.3 pointwise, which values x.5 groups together only relabels units; it multiplies the k values along
 the first axis.
 
-The normalization in x.6 makes the output a weighted average of the weights w_p (plus the bias): a common factor of
-all products cancels, so, e.g., inside an encoder cell the code no longer scales with 1/(b1 b2 b3 b4) of step 1.3.
+The encoder's step-1.3 shifts are stored rescaled: b = b0 + delta / (4 (f + 1/2)) at cell (i, j), f = f(i, j) below,
+with b0 a fixed buffer (the initial shift, 1) and delta trained (starting at 0). This is b = b' / (4 (f + 1/2)) with
+b' = 4 (f + 1/2) b0 + delta, stored as offset plus trainable part so that float32 keeps small steps of delta (b' would
+reach ~4,094, where float32 numbers are up to 4.9e-4 apart). Inside cell (i, j) the code is (f + 1/2) / (b1 b2 b3 b4),
+so the squared slope of the code with respect to b is about (f + 1/2)^2 per shift; with respect to delta it is about
+1/16, the same in every cell. (Until 2026-12-08 steps 1.6 and 2.6 normalized by the sum of the products instead.)
 
-There is no clamping. Steps x.2 to x.6 are computed in the log domain: step x.4 gives z = 1/(s exp(u) + b) (s, b: scale
-and shift of x.3), so log z = -u - log(s + b exp(-u)) where u > 0 and log z = -log(s exp(u) + b) elsewhere (exp only
-sees -|u|, so it never overflows; plain exp overflows in float32 above about 88.7, and backward then computes
-0 * inf = NaN). Step x.5's product becomes the sum of the log z, and the normalization of x.6 a softmax over the
-positions, so it never computes 0/0. A plain division would: at the initialization every decoder product underflows to
-exactly 0 in float32 for codes <= -0.7 or >= 1024.7. The log needs s exp(u) + b > 0, i.e. it holds while scales and
-shifts are positive; otherwise the result is NaN.
+There is no clamping. Steps x.2 to x.4 together compute 1/(s exp(u) + b) (s, b: scale and shift of x.3); where u > 0
+they use the identical exp(-u)/(s + b exp(-u)), so exp never overflows and the gradient stays finite (plain exp
+overflows in float32 above about 88.7, and backward then computes 0 * inf = NaN). 1/z can still divide by zero.
 
 Initialization (AutoEncoder), with a = SHARPNESS = 2^10, g the inverse CDF of the standard Gaussian, and
 f(i, j) = 32 i + j the lexicographic ordering of the 32 x 32 grid:
@@ -35,11 +34,10 @@ f(i, j) = 32 i + j the lexicographic ordering of the 32 x 32 grid:
          except where this would be -inf (i = 0, i = 31, j = 0, j = 31 in the respective value): there step 1.2
          inserts a constant 0 instead, and step 1.1 has no output
     1.3  z -> z + 1
-    1.6  sum_{i,j} z_{i,j} (f(i, j) + 1/2) / sum_{i,j} z_{i,j}
+    1.6  sum_{i,j} z_{i,j} (f(i, j) + 1/2)
     2.1  c -> (-a (c - k), -a ((k+1) - c)) at k
     2.3  z -> z + 1
-    2.6  sum_k z_k g((f^{-1}(k) + 1/2) / 32) / sum_k z_k, with g applied to i and j separately: output 1 from i,
-         output 2 from j
+    2.6  sum_k z_k g((f^{-1}(k) + 1/2) / 32), with g applied to i and j separately: output 1 from i, output 2 from j
 
 After exp, +1 and 1/z, each value is a logistic step, so the encoder's product at (i, j) is a soft indicator of the
 cell [g(i/32), g((i+1)/32)] x [g(j/32), g((j+1)/32)] and the encoder outputs about f(i, j) + 1/2; the decoder's
@@ -90,10 +88,12 @@ class ExpReciprocalProduct(nn.Module):
     """Steps x.1 to x.6: R^in_features -> R^out_features, with `factors` values at each position of a grid of
     shape `positions`. `constant_zero` (bool, shape (factors, *positions)) marks the values that step x.2 sets to a
     constant 0 after exp; step x.1 only produces the others, in row-major order. Step x.6 uses its weights as
-    `weight_scale` * outer.weight (outer.weight stores the weights divided by it)."""
+    `weight_scale` * outer.weight (outer.weight stores the weights divided by it). With `shift_divisor` (shape
+    (factors, *positions)), step x.3's shift is b = shift_base + shift_delta / shift_divisor, shift_delta trained."""
 
     def __init__(self, in_features: int, out_features: int, factors: int, positions: tuple[int, ...],
-                 constant_zero: torch.Tensor | None = None, weight_scale: float = 1.0):
+                 constant_zero: torch.Tensor | None = None, weight_scale: float = 1.0,
+                 shift_divisor: torch.Tensor | None = None):
         super().__init__()
         # A persistent buffer (part of the state dict), so that weights saved with another scale don't load silently.
         self.register_buffer("weight_scale", torch.tensor(weight_scale))
@@ -111,31 +111,56 @@ class ExpReciprocalProduct(nn.Module):
         self.register_buffer("active_positions", torch.nonzero(~constant_zero.view(-1)).view(-1), persistent=False)
         self.inner = nn.Linear(in_features, active)  # x.1
         self.scale = nn.Parameter(torch.empty(self.shape))  # x.3: a
-        self.shift = nn.Parameter(torch.empty(self.shape))  # x.3: b
+        if shift_divisor is None:
+            self.shift_param = nn.Parameter(torch.empty(self.shape))  # x.3: b
+        else:
+            assert shift_divisor.shape == self.shape
+            self.shift_delta = nn.Parameter(torch.empty(self.shape))  # x.3: b = shift_base + shift_delta / divisor
+            self.register_buffer("shift_base", torch.empty(self.shape))
+            self.register_buffer("shift_divisor", shift_divisor.clone())
         self.outer = nn.Linear(size, out_features)  # x.6
         with torch.no_grad():
             for param in self.parameters():
                 param.fill_(float("nan"))  # placeholder; AutoEncoder sets the initialization
 
+    @property
+    def shift(self) -> torch.Tensor:
+        """Step x.3's shift b."""
+        if hasattr(self, "shift_delta"):
+            return self.shift_base + self.shift_delta / self.shift_divisor
+        return self.shift_param
+
+    @torch.no_grad()
+    def set_shift(self, value: float) -> None:
+        """Set every shift b to value (with a divisor: shift_base = value, shift_delta = 0)."""
+        if hasattr(self, "shift_delta"):
+            self.shift_base.fill_(value)
+            self.shift_delta.zero_()
+        else:
+            self.shift_param.fill_(value)
+
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         """x: (batch, in_features) -> (batch, out_features)."""
         u = self.inner(x)  # x.1
-        # x.2 to x.4 in the log domain: log z = -u - log(s + b exp(-u)) where u > 0, -log(s exp(u) + b) elsewhere.
-        # The two denominators are selected before the log (not two whole results), so the unused branch cannot make
-        # the gradient NaN; -|u| is taken with where, since abs has gradient 0 at u = 0.
+        # x.2 to x.4: 1/(s exp(u) + b), computed as exp(-u)/(s + b exp(-u)) where u > 0, so exp never overflows.
+        # Numerator and denominator are selected separately (not two whole quotients), so a pole in the unused
+        # branch cannot make the gradient NaN; -|u| is taken with where, since abs has gradient 0 at u = 0.
         e = torch.exp(torch.where(u > 0, -u, u))  # exp(-|u|) <= 1
         if self.source is not None:
             # Insert the constant zeros of x.2. With u = 0 and e = 0 there, the u <= 0 branch below gives
-            # log z = -log(s * 0 + b), exactly x.3 and x.4 applied to a constant 0.
+            # 1/(s * 0 + b), exactly x.3 and x.4 applied to a constant 0.
             u = InsertZeros.apply(u, self.source, self.active_positions)
             e = InsertZeros.apply(e, self.source, self.active_positions)
         u, e = u.view(-1, *self.shape), e.view(-1, *self.shape)
         positive = u > 0
-        denominator = torch.where(positive, self.scale + self.shift * e, self.scale * e + self.shift)
-        log_z = torch.where(positive, -u, torch.zeros_like(u)) - torch.log(denominator)
-        log_product = log_z.sum(1).flatten(1)  # x.5: log of the product of the k values at each position
-        weights = torch.softmax(log_product, dim=1)  # x.6: products / their sum
-        return nn.functional.linear(weights, self.outer.weight * self.weight_scale) + self.outer.bias
+        shift = self.shift
+        numerator = torch.where(positive, e, torch.ones_like(e))
+        denominator = torch.where(positive, self.scale + shift * e, self.scale * e + shift)
+        z = numerator / denominator
+        product = z[:, 0]  # x.5
+        for k in range(1, self.shape[0]):
+            product = product * z[:, k]
+        return nn.functional.linear(product.flatten(1), self.outer.weight * self.weight_scale) + self.outer.bias  # x.6
 
 
 def gaussian_quantile(p: torch.Tensor) -> torch.Tensor:
@@ -153,6 +178,13 @@ def encoder_constant_zero() -> torch.Tensor:
     mask[2, :, 0] = True
     mask[3, :, n - 1] = True
     return mask
+
+
+def encoder_shift_divisor() -> torch.Tensor:
+    """4 (f(i, j) + 1/2) for each of the four step-1.3 shifts of cell (i, j)."""
+    n = ENCODER_POSITIONS[0]
+    value = torch.arange(n * n, dtype=torch.float32).view(n, n) + 0.5
+    return (4 * value).expand(ENCODER_FACTORS, n, n).clone()
 
 
 @torch.no_grad()
@@ -178,7 +210,7 @@ def init_encoder(net: ExpReciprocalProduct, a: float = SHARPNESS) -> None:
     net.inner.weight.copy_(weight.view(-1, 2)[active])
     net.inner.bias.copy_(bias.view(-1)[active])
     net.scale.fill_(1.0)
-    net.shift.fill_(1.0)
+    net.set_shift(1.0)
     net.outer.weight.copy_((torch.arange(n * n, dtype=torch.float64) + 0.5).view(1, -1))  # f(i, j) + 1/2
     net.outer.bias.zero_()
 
@@ -199,7 +231,7 @@ def init_decoder(net: ExpReciprocalProduct, a: float = SHARPNESS) -> None:
     net.inner.weight.copy_(weight.view(-1, 1))
     net.inner.bias.copy_(bias.view(-1))
     net.scale.fill_(1.0)
-    net.shift.fill_(1.0)
+    net.set_shift(1.0)
     i, j = torch.div(k, n, rounding_mode="floor"), torch.remainder(k, n)  # f^{-1}(k)
     centres = torch.stack([gaussian_quantile((i + 0.5) / n), gaussian_quantile((j + 0.5) / n)])
     net.outer.weight.copy_(centres / net.weight_scale.double())  # stored as phi = w / scale
@@ -211,7 +243,8 @@ class AutoEncoder(nn.Module):
 
     def __init__(self):
         super().__init__()
-        self.encoder = ExpReciprocalProduct(2, 1, ENCODER_FACTORS, ENCODER_POSITIONS, encoder_constant_zero())
+        self.encoder = ExpReciprocalProduct(2, 1, ENCODER_FACTORS, ENCODER_POSITIONS, encoder_constant_zero(),
+                                            shift_divisor=encoder_shift_divisor())
         self.decoder = ExpReciprocalProduct(1, 2, DECODER_FACTORS, DECODER_POSITIONS,
                                             weight_scale=DECODER_WEIGHT_SCALE)
         init_encoder(self.encoder)
