@@ -58,6 +58,11 @@ ENCODER_FACTORS = 4  # values multiplied together per position in step 1.5
 ENCODER_POSITIONS = (32, 32)
 DECODER_FACTORS = 2  # values multiplied together per position in step 2.5
 DECODER_POSITIONS = (1024,)
+# Step 2.6's weights are stored as phi = w / DECODER_WEIGHT_SCALE and used as w = DECODER_WEIGHT_SCALE * phi. Each
+# weight acts on about 1/1024 of the samples with slope 1, so its sensitivity (mean squared slope of the output) is
+# about 1/1024; with the factor 32, phi's sensitivity is about 1, like step 2.6's biases. For Adam this is the same as a
+# 32 times larger learning rate for these weights.
+DECODER_WEIGHT_SCALE = 32.0
 # a in the initialization: 2^10. Larger a starts closer to the own-centre MSE (analysis/sharpness_init.py; no wrong
 # test code from 2^24 on), but from about 2^11 on most batches give the encoder no gradient at all (saturated steps);
 # at 2^10 every batch still does. Powers of two keep a * x exact in float32. History: 128, then 2^24 (2026-12-08).
@@ -84,11 +89,14 @@ class InsertZeros(torch.autograd.Function):
 class ExpReciprocalProduct(nn.Module):
     """Steps x.1 to x.6: R^in_features -> R^out_features, with `factors` values at each position of a grid of
     shape `positions`. `constant_zero` (bool, shape (factors, *positions)) marks the values that step x.2 sets to a
-    constant 0 after exp; step x.1 only produces the others, in row-major order."""
+    constant 0 after exp; step x.1 only produces the others, in row-major order. Step x.6 uses its weights as
+    `weight_scale` * outer.weight (outer.weight stores the weights divided by it)."""
 
     def __init__(self, in_features: int, out_features: int, factors: int, positions: tuple[int, ...],
-                 constant_zero: torch.Tensor | None = None):
+                 constant_zero: torch.Tensor | None = None, weight_scale: float = 1.0):
         super().__init__()
+        # A persistent buffer (part of the state dict), so that weights saved with another scale don't load silently.
+        self.register_buffer("weight_scale", torch.tensor(weight_scale))
         self.shape = (factors, *positions)
         size = math.prod(positions)
         if constant_zero is None:
@@ -127,7 +135,7 @@ class ExpReciprocalProduct(nn.Module):
         log_z = torch.where(positive, -u, torch.zeros_like(u)) - torch.log(denominator)
         log_product = log_z.sum(1).flatten(1)  # x.5: log of the product of the k values at each position
         weights = torch.softmax(log_product, dim=1)  # x.6: products / their sum
-        return nn.functional.linear(weights, self.outer.weight) + self.outer.bias
+        return nn.functional.linear(weights, self.outer.weight * self.weight_scale) + self.outer.bias
 
 
 def gaussian_quantile(p: torch.Tensor) -> torch.Tensor:
@@ -193,7 +201,8 @@ def init_decoder(net: ExpReciprocalProduct, a: float = SHARPNESS) -> None:
     net.scale.fill_(1.0)
     net.shift.fill_(1.0)
     i, j = torch.div(k, n, rounding_mode="floor"), torch.remainder(k, n)  # f^{-1}(k)
-    net.outer.weight.copy_(torch.stack([gaussian_quantile((i + 0.5) / n), gaussian_quantile((j + 0.5) / n)]))
+    centres = torch.stack([gaussian_quantile((i + 0.5) / n), gaussian_quantile((j + 0.5) / n)])
+    net.outer.weight.copy_(centres / net.weight_scale.double())  # stored as phi = w / scale
     net.outer.bias.zero_()
 
 
@@ -203,7 +212,8 @@ class AutoEncoder(nn.Module):
     def __init__(self):
         super().__init__()
         self.encoder = ExpReciprocalProduct(2, 1, ENCODER_FACTORS, ENCODER_POSITIONS, encoder_constant_zero())
-        self.decoder = ExpReciprocalProduct(1, 2, DECODER_FACTORS, DECODER_POSITIONS)
+        self.decoder = ExpReciprocalProduct(1, 2, DECODER_FACTORS, DECODER_POSITIONS,
+                                            weight_scale=DECODER_WEIGHT_SCALE)
         init_encoder(self.encoder)
         init_decoder(self.decoder)
 
