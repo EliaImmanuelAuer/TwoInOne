@@ -21,12 +21,12 @@ with b0 a fixed buffer (the initial shift, 1) and delta trained (starting at 0).
 b' = 4 (f + 1/2) b0 + delta, stored as offset plus trainable part so that float32 keeps small steps of delta (b' would
 reach ~4,094, where float32 numbers are up to 4.9e-4 apart). Inside cell (i, j) the code is (f + 1/2) / (b1 b2 b3 b4),
 so the squared slope of the code with respect to b is about (f + 1/2)^2 per shift; with respect to delta it is about
-1/16, the same in every cell. The decoder's step-2.3 shifts likewise: b = b0 + delta / (2 |g_k|) at decoder cell k,
-|g_k| = sqrt(g_x^2 + g_y^2) of the cell's output (its two step-2.6 weights at the initialization, 0.055 to 3.05);
-inside the cell the outputs are g_k / (b1 b2), so per delta the summed squared slope is about 1/4 in every cell. The
-constant is the number of values multiplied per position (4 in the encoder, 2 in the decoder): moving all shifts of a
-cell together by one unit moves its output by one unit. (Until 2026-12-08 steps 1.6 and 2.6 normalized by the sum of
-the products instead.)
+1/16, the same in every cell (4: the values multiplied per position, so that moving all shifts of a cell together by
+one unit moves its code by one unit). The decoder's step-2.3 shifts likewise: b = b0 + delta / (|g_k| / 32) at decoder
+cell k, |g_k| = sqrt(g_x^2 + g_y^2) of the cell's output (its two step-2.6 weights at the initialization, 0.055 to
+3.05). Inside the cell the outputs are g_k / (b1 b2), so one delta moves them by 32 for the samples of that cell, about
+1/1024 of all samples: averaged over all samples, each delta's sensitivity (mean squared slope) is about 32^2 / 1024
+= 1. (Until 2026-12-08 steps 1.6 and 2.6 normalized by the sum of the products instead.)
 
 There is no clamping. Steps x.2 to x.4 together compute 1/(s exp(u) + b) (s, b: scale and shift of x.3); where u > 0
 they use the identical exp(-u)/(s + b exp(-u)), so exp never overflows and the gradient stays finite (plain exp
@@ -66,6 +66,9 @@ DECODER_POSITIONS = (1024,)
 # about 1/1024; with the factor 32, phi's sensitivity is about 1, like step 2.6's biases. For Adam this is the same as a
 # 32 times larger learning rate for these weights.
 DECODER_WEIGHT_SCALE = 32.0
+# Step 2.3's shifts are stored as b = 1 + delta / (DECODER_SHIFT_CONSTANT |g_k|) (see the module docstring); 1/32 gives
+# each delta a sensitivity of about 1 averaged over all samples. Was 2 (= values multiplied per position) at 9f1f5dc.
+DECODER_SHIFT_CONSTANT = 1 / 32
 # a in the initialization: 2^10. Larger a starts closer to the own-centre MSE (analysis/sharpness_init.py; no wrong
 # test code from 2^24 on), but from about 2^11 on most batches give the encoder no gradient at all (saturated steps);
 # at 2^10 every batch still does. Powers of two keep a * x exact in float32. History: 128, then 2^24 (2026-12-08).
@@ -186,13 +189,13 @@ def encoder_constant_zero() -> torch.Tensor:
 
 
 def decoder_shift_divisor() -> torch.Tensor:
-    """2 |g_k| for both step-2.3 shifts of decoder cell k, |g_k| the length of the cell's centre
+    """DECODER_SHIFT_CONSTANT |g_k| for both step-2.3 shifts of decoder cell k, |g_k| the length of the cell's centre
     (g((i+1/2)/n), g((j+1/2)/n)), (i, j) = f^{-1}(k)."""
     n = ENCODER_POSITIONS[0]
     k = torch.arange(n * n, dtype=torch.float64)
     i, j = torch.div(k, n, rounding_mode="floor"), torch.remainder(k, n)
     length = torch.hypot(gaussian_quantile((i + 0.5) / n), gaussian_quantile((j + 0.5) / n))
-    return (DECODER_FACTORS * length).float().expand(DECODER_FACTORS, n * n).clone()
+    return (DECODER_SHIFT_CONSTANT * length).float().expand(DECODER_FACTORS, n * n).clone()
 
 
 def encoder_shift_divisor() -> torch.Tensor:
