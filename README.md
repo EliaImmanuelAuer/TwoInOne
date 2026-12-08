@@ -316,6 +316,38 @@ Run [2026-12-08_08-14-18](runs/2026-12-08_08-14-18) is the same as the previous 
   - **x outputs improved slightly:** their mean distance to the cells' Gaussian means fell from 0.0071 to 0.0054. No inner x output left its cell.
 - **Comparison:** at a = 2¹⁰, lr 1e-4 is the better choice of the two. The steps of 1e-3 are too coarse for the decoder's output layer and make the test MSE jump from epoch to epoch.
 
+### 20 epochs with rescaled shifts and no normalization, Adam 1e-4
+
+Run [2026-12-08_10-32-23](runs/2026-12-08_10-32-23) uses the model at 5c3e195, with the same settings as the a = 2¹⁰, lr 1e-4 run (Adam 1e-4, 20 epochs of 400 steps, batch 256):
+- no normalization;
+- encoder shifts stored as b = 1 + δ/(4(f + ½));
+- decoder shifts stored as b = 1 + δ/(|g_k|/32);
+- step-2.6 weights stored divided by 32;
+- a = 2¹⁰.
+
+It took 14.9 minutes. Epochs 12, 16 and 17 took 51–60 s instead of about 41 s, because other GPU work ran at the same time. The metrics are unaffected.
+
+![Test and training MSE, and the shares of test samples in their own cell, per epoch](runs/2026-12-08_10-32-23/training.png)
+
+| Epoch | Test MSE | Code in its cell | Reconstruction in its cell |
+|---|---|---|---|
+| 0 (initialization) | 0.069525 | 92.91% | 92.91% |
+| 1 | 0.068543 | 92.52% | 71.91% |
+| 2 (lowest MSE) | 0.068127 | 91.88% | 69.95% |
+| 10 | 0.070636 | 89.88% | 70.64% |
+| 20 | 0.069981 | 89.39% | 67.51% |
+
+- **No improvement:** the test MSE fell to 0.0681 by epoch 2, then fluctuated between 0.0682 and 0.0720. It ended at 0.0700, slightly above the start. With the normalization the comparable run reached 0.0678.
+- **Reconstructions leave their cells immediately:** from 92.9% to 71.9% in the first epoch, then 67.5%. It's caused by the decoder shifts.
+  - They moved by far the most: b now lies between 0.969 and 3.33 (median change 0.042).
+  - A cell with b = 3.33 outputs only 1/3.33 of its centre. Most shifts grew, so the outputs shrink toward 0: mean |y| at the cell-centre codes fell from 0.791 to 0.753.
+  - For 25% of the exact cell-centre codes, the decoded output now lies outside its cell.
+  - This is the regression to the mean seen in the earlier runs, now carried out by the shifts. With c = 1/32 each of them has sensitivity about 1, and one Adam step changes b by up to 6%.
+  - No b came near 0.
+- **The codes also leave their cells, but more slowly:** from 92.9% to 89.4%.
+  - The encoder shifts barely moved (b between 0.9998 and 1.0012). Their δ changed by at most 0.018, which moves codes by at most 0.005 cells.
+  - So the drift must come from the other encoder parameters. They changed by medians of about 0.003, but the unscaled ones (step 1.1, step 1.3's scales) are very sensitive near cell edges. I haven't isolated which ones cause it.
+
 ## Requirements
 
 Python 3.12 with the packages in [requirements.txt](requirements.txt):
