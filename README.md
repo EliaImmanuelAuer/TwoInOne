@@ -69,6 +69,10 @@ The runs and charts are in `runs/2026-12-10_17-50-15` (n = 1) to `runs/2026-12-1
 | Host model alone | 16 | 0.01011 | 0.00950 |
 | With one TwoInOne layer (n = 1,024) | 8 | 0.02628 | 0.02602 |
 
+The first test image of each class, reconstructed by the host model and by the combined model, with each reconstruction's MSE ([fashion_mnist/examples.py](fashion_mnist/examples.py)):
+
+![The first test image of each Fashion-MNIST class, its reconstruction by the host model and by the host model with one TwoInOne layer](fashion_mnist/huggingface/examples.png)
+
 - **The error grows by a factor of 2.6.**
 - **The loss matches TwoInOne's quality on Gaussian data:** after f and g, the standardized code values are off by 0.198 on average (squared). That is about the test MSE of the n = 1,024 model on Gaussian points (0.208), so TwoInOne keeps about 80% of each pair's variance. Returning the mean code would give 1.0.
 - **The host's code is not standard Gaussian:** its 16 values have means from −2.05 to 1.15 and standard deviations from 1.90 to 2.97 before standardization.

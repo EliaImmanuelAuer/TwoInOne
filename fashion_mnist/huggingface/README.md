@@ -23,6 +23,10 @@ A fully connected Fashion-MNIST auto-encoder whose 16-number code is squeezed in
 
 MSE is over the 28 × 28 pixels in [0, 1], on the 10,000 test images and the 60,000 training images of Fashion-MNIST.
 
+The first test image of each class (top), reconstructed by the host model (middle) and by this model (bottom):
+
+![The first test image of each Fashion-MNIST class, its reconstruction by the host model and by this model](examples.png)
+
 ## Architecture
 
 1. **Host encoder:** 784 → 512 → 256 → 16, with ReLU and batch norm. From [sudo-paras-shah/autoencoders-fashion-mnist](https://huggingface.co/sudo-paras-shah/autoencoders-fashion-mnist) (`ae_mse_adam_latent16.pth`, commit `d4516af`).
@@ -53,6 +57,7 @@ The model must stay in eval mode: the batch-norm layers use their stored statist
 
 - `model.safetensors`: all weights (4.4 MB): the host model under `host.`, the TwoInOne auto-encoder under `two.`, and the code statistics `mean` and `std`.
 - `modeling.py`: the architecture in plain PyTorch.
+- `examples.png`: the example reconstructions above.
 
 ## Source and licence
 
