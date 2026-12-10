@@ -10,10 +10,11 @@ After every epoch, or every EVAL_EVERY_STEPS steps if that is set (and once befo
 is scored on a fixed test set of TEST_SAMPLES Gaussian samples (seed TEST_SEED; a smaller TEST_SAMPLES gives the first
 samples of a larger one):
   test_mse                 mean squared error of the reconstruction
-  code_in_cell             share of samples whose code is within 1/2 of f(i, j) + 1/2 for their own cell (i, j);
-                           empty for the ReLU model, whose code has no cell meaning
+and, only for MODEL = "exp_reciprocal" (empty for the ReLU model):
+  code_in_cell             share of samples whose code is within 1/2 of f(i, j) + 1/2 for their own cell (i, j)
   reconstruction_in_cell   share of samples whose reconstruction lies in their own cell
-Cells are those of the initialization: [g(i/32), g((i+1)/32)] x [g(j/32), g((j+1)/32)], g the Gaussian inverse CDF.
+Cells are those of that model's initialization: [g(i/32), g((i+1)/32)] x [g(j/32), g((j+1)/32)], g the Gaussian
+inverse CDF.
 
 log.csv has one row per evaluation. Its train_mse is the mean training MSE since the previous row; with
 EVAL_EVERY_STEPS = 1 that is the MSE of that step's batch, computed before the step's update (the test metrics come
@@ -65,8 +66,8 @@ def cell_index(points: torch.Tensor, edges: torch.Tensor) -> tuple[torch.Tensor,
     return i, j
 
 
-def evaluate(model: torch.nn.Module, test: torch.Tensor, edges: torch.Tensor, code_cells: bool = True) -> dict:
-    """Test MSE and the two cell shares on the fixed test set; code_in_cell is "" if not code_cells."""
+def evaluate(model: torch.nn.Module, test: torch.Tensor, edges: torch.Tensor, cells: bool = True) -> dict:
+    """Test MSE on the fixed test set and, if cells, the two cell shares (else "")."""
     n = ENCODER_POSITIONS[0]
     squared_error = code_hits = reconstruction_hits = 0.0
     with torch.no_grad():
@@ -74,14 +75,16 @@ def evaluate(model: torch.nn.Module, test: torch.Tensor, edges: torch.Tensor, co
             x = test[start:start + EVAL_BATCH]
             code = model.encode(x)
             reconstruction = model.decode(code)
-            i, j = cell_index(x, edges)
-            target = (i * n + j).float() + 0.5  # f(i, j) + 1/2
-            ri, rj = cell_index(reconstruction, edges)
-            squared_error += ((reconstruction - x) ** 2).sum().item()
-            code_hits += ((code[:, 0] - target).abs() < 0.5).sum().item()
-            reconstruction_hits += ((ri == i) & (rj == j)).sum().item()
-    return {"test_mse": squared_error / (2 * len(test)), "code_in_cell": code_hits / len(test) if code_cells else "",
-            "reconstruction_in_cell": reconstruction_hits / len(test)}
+            squared_error += ((reconstruction - x) ** 2).sum().item()  # .item() also synchronizes with the GPU
+            if cells:
+                i, j = cell_index(x, edges)
+                target = (i * n + j).float() + 0.5  # f(i, j) + 1/2
+                ri, rj = cell_index(reconstruction, edges)
+                code_hits += ((code[:, 0] - target).abs() < 0.5).sum().item()
+                reconstruction_hits += ((ri == i) & (rj == j)).sum().item()
+    return {"test_mse": squared_error / (2 * len(test)),
+            "code_in_cell": code_hits / len(test) if cells else "",
+            "reconstruction_in_cell": reconstruction_hits / len(test) if cells else ""}
 
 
 def git_commit() -> str:
@@ -103,7 +106,7 @@ def main() -> None:
         model = AutoEncoder().to(device)
     else:
         raise ValueError(f"unknown MODEL {MODEL!r}")
-    code_cells = MODEL == "exp_reciprocal"
+    cells = MODEL == "exp_reciprocal"  # the cell metrics only mean something for that model
     optimizer = Adam(model.parameters(), lr=LEARNING_RATE)
     n = ENCODER_POSITIONS[0]
     edges = gaussian_quantile(torch.arange(1, n, dtype=torch.float64) / n).float().to(device)
@@ -129,13 +132,15 @@ def main() -> None:
         with open(log_path, "a", newline="") as f:
             csv.DictWriter(f, LOG_COLUMNS).writerow(row)
         train_mse = row["train_mse"] if row["train_mse"] != "" else "-"
-        code = f"{100 * row['code_in_cell']:6.2f}%" if row["code_in_cell"] != "" else "      -"
+        cell_text = ""
+        if row["code_in_cell"] != "":
+            cell_text = (f"code in cell {100 * row['code_in_cell']:6.2f}%  "
+                         f"reconstruction in cell {100 * row['reconstruction_in_cell']:6.2f}%  ")
         print(f"epoch {row['epoch']:3d}  step {row['step']:6d}  train MSE {train_mse:>9}  "
-              f"test MSE {row['test_mse']:.6f}  code in cell {code}  "
-              f"reconstruction in cell {100 * row['reconstruction_in_cell']:6.2f}%  {row['seconds']:.1f} s", flush=True)
+              f"test MSE {row['test_mse']:.6f}  {cell_text}{row['seconds']:.1f} s", flush=True)
 
     start = time.perf_counter()
-    scores = evaluate(model, test, edges, code_cells)
+    scores = evaluate(model, test, edges, cells)
     log({"epoch": 0, "step": 0, "train_mse": "", **scores, "seconds": round(time.perf_counter() - start, 1),
          "samples_seen": 0, "timestamp": datetime.now().isoformat(timespec="seconds")})
 
@@ -159,7 +164,7 @@ def main() -> None:
             step += 1
             samples_seen += BATCH_SIZE
             if step % every == 0:
-                scores = evaluate(model, test, edges, code_cells)
+                scores = evaluate(model, test, edges, cells)
                 log({"epoch": epoch, "step": step, "train_mse": round(loss_sum / losses, 6), **scores,
                      "seconds": round(time.perf_counter() - row_start, 1), "samples_seen": samples_seen,
                      "timestamp": datetime.now().isoformat(timespec="seconds")})
