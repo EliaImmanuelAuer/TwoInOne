@@ -2,7 +2,8 @@
 """TwoInOne: summary of the ReLU auto-encoder width sweep. Collects the runs in runs/ whose config.json has model
 "relu", 20 epochs, learning rate 1e-3 and evaluation after every epoch (the newest run per width), and writes
 comparisons/relu_width.csv and comparisons/relu_width.png: final and best test MSE and 1 - reconstruction in its cell
-against m (n = 2^m), on one log y-axis, with reference lines; and comparisons/relu_width_curves.png: the test MSE per
+against m (n = 2^m), on one log y-axis, with reference lines (constant output (0, 0); every sample replaced by its
+own cell's centre); and comparisons/relu_width_curves.png: the test MSE per
 epoch of every run in one panel, coloured by width. Reads only the logs (no GPU).
 Usage: python analysis/relu_width.py
 """
@@ -31,7 +32,6 @@ SERIES = {  # categorical slots 1-3
 # References on the same 16,384 test samples.
 REFERENCES = [
     (1.0, "always (0, 0): 1.0 (variance of a standard Gaussian)"),
-    (0.069525, "exp-reciprocal model, untrained, a = 2^10: 0.0695"),
     (0.010364, "own cell's centre for every sample: 0.0104"),
 ]
 
@@ -77,7 +77,7 @@ def plot_curves(rows: list[dict]) -> None:
         curves.append((r["n"], [int(e["epoch"]) for e in log], [float(e["test_mse"]) for e in log]))
     ramp = colormaps["Blues"]
     colors = [ramp(0.35 + 0.65 * k / max(1, len(curves) - 1)) for k in range(len(curves))]  # one hue, light -> dark
-    references = [(1.0, "always (0, 0): 1.0"), (0.069525, "exp-reciprocal model, untrained, a = 2^10: 0.0695")]
+    references = [(1.0, "always (0, 0): 1.0")]
     with rc_context(RC):
         fig = Figure(figsize=(10, 6), dpi=150, facecolor=SURFACE)
         ax = fig.add_subplot()
@@ -90,8 +90,8 @@ def plot_curves(rows: list[dict]) -> None:
             ax.plot(epochs, mse, color=color, linewidth=1.8, marker="o", markersize=3, label=f"n = {n:,}", zorder=3,
                     clip_on=False)
         ax.set_yscale("log")
-        ax.set_ylim(0.05, 1.5)
-        ticks = [0.05, 0.07, 0.1, 0.15, 0.2, 0.3, 0.5, 0.7, 1.0, 1.5]
+        ax.set_ylim(0.15, 1.5)
+        ticks = [0.15, 0.2, 0.3, 0.5, 0.7, 1.0, 1.5]
         ax.set_yticks(ticks)
         ax.yaxis.set_major_formatter(FuncFormatter(lambda v, _: f"{v:g}"))
         ax.yaxis.set_minor_formatter(NullFormatter())
