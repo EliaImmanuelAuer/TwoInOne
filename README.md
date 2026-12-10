@@ -32,7 +32,7 @@ Auto-encoders that squeeze two numbers into one: R² → R → R², trained on s
 
 11 runs, n = 2^m for m = 0…10, each 20 epochs of 400 steps of Adam 1e-3 (batch 256, fresh Gaussian samples with seed 0), evaluated after every epoch on the 16,384 fixed test samples. Each run took 1.1–2.0 minutes. [analysis/relu_width.py](analysis/relu_width.py) collects them into [comparisons/relu_width.csv](comparisons/relu_width.csv) and the chart below.
 
-![Final and lowest test MSE against the hidden width](comparisons/relu_width.png)
+![Test MSE after 20 epochs against the hidden width](comparisons/relu_width.png)
 
 | m | n | Parameters | Test MSE: start → after 20 epochs (lowest) |
 |---|---|---|---|
