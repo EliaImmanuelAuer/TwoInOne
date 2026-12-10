@@ -56,6 +56,34 @@ The runs and charts are in `runs/2026-12-10_17-50-15` (n = 1) to `runs/2026-12-1
 - **Width helps up to about n = 16.** Each doubling up to there lowers the MSE noticeably: 0.50, 0.34, 0.27, 0.22. Beyond that the MSE levels off at about 0.20, and 64 times more width (n = 16 → 1,024) gains only about 0.02.
 - **Most runs were still improving.** In 7 of the 11, the lowest test MSE came after the last epoch, so longer training would lower the values somewhat. The wider runs (n ≥ 128) fluctuate by about 0.01 between epochs.
 
+## Fashion-MNIST: one TwoInOne layer in a public auto-encoder
+
+[fashion_mnist/sudo_twoinone.py](fashion_mnist/sudo_twoinone.py) inserts the width-1,024 ReLU auto-encoder into a published Fashion-MNIST auto-encoder, halving its bottleneck from 16 to 8 numbers. Nothing is retrained.
+
+- **Host model:** `ae_mse_adam_latent16` from [sudo-paras-shah/autoencoders-fashion-mnist](https://huggingface.co/sudo-paras-shah/autoencoders-fashion-mnist) (MIT licence), a fully connected auto-encoder 784 → 512 → 256 → **16** → 256 → 512 → 784 with ReLU, batch norm and a sigmoid output. Its architecture is rebuilt from [paras-dl-lab, lab08](https://github.com/sudo-paras-shah/paras-dl-lab/tree/main/lab08).
+- **Insertion:** the 16 code values are paired as (z₁, z₂), (z₃, z₄), …, (z₁₅, z₁₆). Each value is standardized to mean 0 and variance 1 over the 60,000 training images, so that it matches the standard Gaussian TwoInOne was trained on. The TwoInOne encoder f squeezes each pair into one number; its decoder g expands it back before un-standardizing and decoding.
+- **Metric:** MSE over the 28 × 28 pixels in [0, 1], on the 10,000 test images.
+
+| Model | Bottleneck | Test MSE | Training MSE |
+|---|---|---|---|
+| Host model alone | 16 | 0.01011 | 0.00950 |
+| With one TwoInOne layer (n = 1,024) | 8 | 0.02628 | 0.02602 |
+
+- **The error grows by a factor of 2.6.**
+- **The loss matches TwoInOne's quality on Gaussian data:** after f and g, the standardized code values are off by 0.198 on average (squared). That is about the test MSE of the n = 1,024 model on Gaussian points (0.208), so TwoInOne keeps about 80% of each pair's variance. Returning the mean code would give 1.0.
+- **The host's code is not standard Gaussian:** its 16 values have means from −2.05 to 1.15 and standard deviations from 1.90 to 2.97 before standardization.
+- **The GPU result is correct:** on 500 test images, GPU and CPU outputs differ by at most 3.3·10⁻⁵.
+
+**To reproduce:** the script uses the sweep's n = 1,024 run, `runs/2026-12-10_18-03-38`, whose `model.pt` is not in git. `python train.py` with the defaults trains an equivalent run; pass its folder as an argument.
+
+```
+curl -L --create-dirs -o fashion_mnist/downloads/ae_mse_adam_latent16.pth https://huggingface.co/sudo-paras-shah/autoencoders-fashion-mnist/resolve/d4516af133bc81d300e1dc4c321584a2660f8947/ae_mse_adam_latent16.pth
+python -c "from torchvision import datasets; datasets.FashionMNIST('data', download=True); datasets.FashionMNIST('data', train=False, download=True)"
+python -I fashion_mnist/sudo_twoinone.py [runs/<date>_<time>]
+```
+
+The script checks the weights' SHA-256 and loads them with `torch.load(weights_only=True)`. The downloads (`fashion_mnist/downloads/`, `data/`) are ignored by git.
+
 ## Requirements
 
 Python 3.12 with the packages in [requirements.txt](requirements.txt):

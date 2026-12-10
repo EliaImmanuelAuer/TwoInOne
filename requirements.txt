@@ -1,3 +1,4 @@
 torch-directml
 numpy
 matplotlib
+torchvision

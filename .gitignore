@@ -14,3 +14,6 @@ data/
 
 # Intermediate results of analysis/ scripts
 *.npz
+
+# Third-party downloads for fashion_mnist/
+fashion_mnist/downloads/
