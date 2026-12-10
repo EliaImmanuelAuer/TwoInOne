@@ -84,6 +84,8 @@ python -I fashion_mnist/sudo_twoinone.py [runs/<date>_<time>]
 
 The script checks the weights' SHA-256 and loads them with `torch.load(weights_only=True)`. The downloads (`fashion_mnist/downloads/`, `data/`) are ignored by git.
 
+**On Hugging Face:** the combined model is published as [EliaImmanuelAuer/autoencoders-fashion-mnist-two-in-one](https://huggingface.co/EliaImmanuelAuer/autoencoders-fashion-mnist-two-in-one): `model.safetensors` with all weights and code statistics, and a plain-PyTorch `modeling.py`. [fashion_mnist/export_huggingface.py](fashion_mnist/export_huggingface.py) writes the weights file and checks that it gives the same test MSE; the other published files are in [fashion_mnist/huggingface/](fashion_mnist/huggingface/).
+
 ## Requirements
 
 Python 3.12 with the packages in [requirements.txt](requirements.txt):
