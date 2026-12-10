@@ -78,7 +78,10 @@ def plot_training_log(csv_path: Path, png_path: Path, title: str = "TwoInOne tra
     code = [100 * float(r["code_in_cell"]) for r in rows] if rows[0].get("code_in_cell", "") != "" else None
     if config.get("model") == "relu":
         title += f" (ReLU auto-encoder, n = {config['relu_width']:,})"
-    reconstruction = [100 * float(r["reconstruction_in_cell"]) for r in rows]
+    # Empty when no cell metrics were logged (the ReLU auto-encoder since 2026-12-10): then the chart has only the
+    # MSE panel.
+    reconstruction = ([100 * float(r["reconstruction_in_cell"]) for r in rows]
+                      if rows[0].get("reconstruction_in_cell", "") != "" else None)
     marker = "o" if len(rows) <= 25 else None
     many = len(rows) > 100
     line = dict(linewidth=1.2 if many else 2, solid_capstyle="round", solid_joinstyle="round", marker=marker,
@@ -88,8 +91,11 @@ def plot_training_log(csv_path: Path, png_path: Path, title: str = "TwoInOne tra
     train_line = dict(line, linewidth=0.8, alpha=0.45) if many else line
 
     with rc_context(RC):
-        fig = Figure(figsize=(11, 4.8), dpi=150, facecolor=SURFACE)
-        ax_mse, ax_share = fig.subplots(1, 2)
+        fig = Figure(figsize=(11 if reconstruction is not None else 7, 4.8), dpi=150, facecolor=SURFACE)
+        if reconstruction is not None:
+            ax_mse, ax_share = fig.subplots(1, 2)
+        else:
+            ax_mse, ax_share = fig.add_subplot(), None
         ax_mse.plot(epochs, test_mse, color=TEST_MSE_COLOR, label=f"Test MSE ({test_samples:,} fixed samples)",
                     zorder=3, **line)
         if trained:
@@ -97,25 +103,28 @@ def plot_training_log(csv_path: Path, png_path: Path, title: str = "TwoInOne tra
                         label=train_label, zorder=2, **train_line)
         ax_mse.set_ylabel("Mean squared error", color=TEXT_SECONDARY)
         ax_mse.set_ylim(bottom=0)
-        if code is not None:
-            ax_share.plot(epochs, code, color=CODE_COLOR, label="Code within ½ of its cell's value", **line)
-        # Dashed: the two shares are often nearly equal, and a solid line would hide the code share entirely.
-        ax_share.plot(epochs, reconstruction, color=RECONSTRUCTION_COLOR, label="Reconstruction in the input's cell",
-                      linestyle=(0, (4, 3)), **line)
-        ax_share.set_ylabel("Share of test samples", color=TEXT_SECONDARY)
-        ax_share.set_ylim(0, 100)
-        ax_share.yaxis.set_major_formatter(FuncFormatter(lambda v, _: f"{v:.0f}%"))
-        for ax in (ax_mse, ax_share):
+        if ax_share is not None:
+            if code is not None:
+                ax_share.plot(epochs, code, color=CODE_COLOR, label="Code within ½ of its cell's value", **line)
+            # Dashed: the two shares are often nearly equal, and a solid line would hide the code share entirely.
+            ax_share.plot(epochs, reconstruction, color=RECONSTRUCTION_COLOR,
+                          label="Reconstruction in the input's cell", linestyle=(0, (4, 3)), **line)
+            ax_share.set_ylabel("Share of test samples", color=TEXT_SECONDARY)
+            ax_share.set_ylim(0, 100)
+            ax_share.yaxis.set_major_formatter(FuncFormatter(lambda v, _: f"{v:.0f}%"))
+        for ax in (a for a in (ax_mse, ax_share) if a is not None):
             _style(ax, x)
             ax.set_xlim(epochs[0], max(epochs[-1], epochs[0] + 1))
             _legend(ax)
 
         last = rows[-1]
         code_text = f", code in cell {code[-1]:.1f}%" if code is not None else ""
+        rec_text = f", reconstruction in cell {reconstruction[-1]:.1f}%" if reconstruction is not None else ""
         subtitle = (f"run {csv_path.parent.name}  ·  after {x} {epochs[-1]}: test MSE {test_mse[-1]:.4f} "
-                    f"(initialization {test_mse[0]:.4f}){code_text}, reconstruction in cell "
-                    f"{reconstruction[-1]:.1f}%  ·  {int(last['samples_seen']):,} training samples")
-        fig.suptitle(title, x=0.06, y=0.985, ha="left", fontsize=13, fontweight="semibold", color=TEXT_PRIMARY)
-        fig.text(0.06, 0.925, subtitle, ha="left", fontsize=9, color=TEXT_SECONDARY)
-        fig.subplots_adjust(left=0.06, right=0.98, top=0.74, bottom=0.12, wspace=0.22)
+                    f"(initialization {test_mse[0]:.4f}){code_text}{rec_text}  ·  "
+                    f"{int(last['samples_seen']):,} training samples")
+        left = 0.06 if reconstruction is not None else 0.09  # same absolute margin on the narrower figure
+        fig.suptitle(title, x=left, y=0.985, ha="left", fontsize=13, fontweight="semibold", color=TEXT_PRIMARY)
+        fig.text(left, 0.925, subtitle, ha="left", fontsize=9, color=TEXT_SECONDARY)
+        fig.subplots_adjust(left=left, right=0.98, top=0.74, bottom=0.12, wspace=0.22)
         fig.savefig(png_path, facecolor=SURFACE, bbox_inches="tight", pad_inches=0.25)
