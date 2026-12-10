@@ -1,0 +1,20 @@
+{
+  "epochs": 20,
+  "samples_per_epoch": 102400,
+  "batch_size": 256,
+  "model": "relu",
+  "relu_width": 512,
+  "learning_rate": 0.001,
+  "optimizer": "adam",
+  "trained_parameters": "all",
+  "loss": "mse",
+  "data": "standard Gaussian in R^2, fresh samples per batch",
+  "seed": 0,
+  "test_samples": 16384,
+  "test_seed": 1,
+  "eval_every_steps": null,
+  "parameters": 4099,
+  "device": "privateuseone:0",
+  "git_commit": "cbbcd09",
+  "started": "2026-12-10T18:02:04"
+}
