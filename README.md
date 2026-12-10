@@ -9,7 +9,7 @@ Auto-encoders that squeeze two numbers into one: R² → R → R², trained on s
 - **Data:** fresh samples from the standard Gaussian in R² for every batch.
 - **Loss:** mean squared error between input and reconstruction.
 - **Optimizer:** the Adam from [optim.py](optim.py) on all parameters. optim.py is copied from PeakCount; its Adam runs entirely on DirectML, while `torch.optim.Adam` falls back to the CPU and leaks memory there.
-- **Model:** `MODEL = "relu"` with `RELU_WIDTH = n` selects the ReLU auto-encoder below. Both settings are recorded in `config.json`.
+- **Model:** `MODEL = "relu"` (the default) with `RELU_WIDTH = n` (default 1,024) selects the ReLU auto-encoder below. Both settings are recorded in `config.json`.
 - **Evaluation:** the model is scored on 16,384 fixed Gaussian samples (seed 1) after every epoch, or every `EVAL_EVERY_STEPS` steps, and once before training (epoch 0):
   - the test MSE;
   - the share of samples whose reconstruction lies in their own cell of a 32×32 grid of Gaussian quantiles. The cells are [g(i/32), g((i+1)/32)] × [g(j/32), g((j+1)/32)], with g the inverse CDF of the standard Gaussian, so all 1,024 cells have equal probability.
