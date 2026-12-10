@@ -3,8 +3,8 @@
 
 Data: fresh samples from the standard Gaussian in R^2 for every batch (numpy, seed SEED). Loss: mean squared error
 between input and reconstruction. Optimizer: optim.Adam (runs entirely on DirectML) on all parameters. Model: MODEL =
-"exp_reciprocal" (model.py) or "relu" (relu_model.py, hidden width RELU_WIDTH, PyTorch's default initialization with
-seed SEED).
+"relu" (default; relu_model.py, hidden width RELU_WIDTH, PyTorch's default initialization with seed SEED) or
+"exp_reciprocal" (model.py).
 
 After every epoch, or every EVAL_EVERY_STEPS steps if that is set (and once before training, as step 0), the model
 is scored on a fixed test set of TEST_SAMPLES Gaussian samples (seed TEST_SEED; a smaller TEST_SAMPLES gives the first
@@ -49,7 +49,7 @@ TEST_SAMPLES = 16_384
 TEST_SEED = 1
 EVAL_BATCH = 1024  # larger evaluation batches make DirectML hold GBs of memory
 EVAL_EVERY_STEPS = None  # None: evaluate after every epoch; n: after every n steps
-MODEL = "exp_reciprocal"  # "exp_reciprocal" (model.py) or "relu" (relu_model.py)
+MODEL = "relu"  # "relu" (relu_model.py) or "exp_reciprocal" (model.py)
 RELU_WIDTH = 1024  # hidden width n of the ReLU model
 
 PROJECT_DIR = Path(__file__).resolve().parent
