@@ -74,7 +74,10 @@ def plot_training_log(csv_path: Path, png_path: Path, title: str = "TwoInOne tra
     epochs = [int(r[x]) for r in rows]
     test_mse = [float(r["test_mse"]) for r in rows]
     trained = [(int(r[x]), float(r["train_mse"])) for r in rows if r["train_mse"] != ""]
-    code = [100 * float(r["code_in_cell"]) for r in rows]
+    # Empty for models whose code has no cell meaning (the ReLU auto-encoder): then that series is left out.
+    code = [100 * float(r["code_in_cell"]) for r in rows] if rows[0].get("code_in_cell", "") != "" else None
+    if config.get("model") == "relu":
+        title += f" (ReLU auto-encoder, n = {config['relu_width']:,})"
     reconstruction = [100 * float(r["reconstruction_in_cell"]) for r in rows]
     marker = "o" if len(rows) <= 25 else None
     many = len(rows) > 100
@@ -94,7 +97,8 @@ def plot_training_log(csv_path: Path, png_path: Path, title: str = "TwoInOne tra
                         label=train_label, zorder=2, **train_line)
         ax_mse.set_ylabel("Mean squared error", color=TEXT_SECONDARY)
         ax_mse.set_ylim(bottom=0)
-        ax_share.plot(epochs, code, color=CODE_COLOR, label="Code within ½ of its cell's value", **line)
+        if code is not None:
+            ax_share.plot(epochs, code, color=CODE_COLOR, label="Code within ½ of its cell's value", **line)
         # Dashed: the two shares are often nearly equal, and a solid line would hide the code share entirely.
         ax_share.plot(epochs, reconstruction, color=RECONSTRUCTION_COLOR, label="Reconstruction in the input's cell",
                       linestyle=(0, (4, 3)), **line)
@@ -107,8 +111,9 @@ def plot_training_log(csv_path: Path, png_path: Path, title: str = "TwoInOne tra
             _legend(ax)
 
         last = rows[-1]
+        code_text = f", code in cell {code[-1]:.1f}%" if code is not None else ""
         subtitle = (f"run {csv_path.parent.name}  ·  after {x} {epochs[-1]}: test MSE {test_mse[-1]:.4f} "
-                    f"(initialization {test_mse[0]:.4f}), code in cell {code[-1]:.1f}%, reconstruction in cell "
+                    f"(initialization {test_mse[0]:.4f}){code_text}, reconstruction in cell "
                     f"{reconstruction[-1]:.1f}%  ·  {int(last['samples_seen']):,} training samples")
         fig.suptitle(title, x=0.06, y=0.985, ha="left", fontsize=13, fontweight="semibold", color=TEXT_PRIMARY)
         fig.text(0.06, 0.925, subtitle, ha="left", fontsize=9, color=TEXT_SECONDARY)
