@@ -34,19 +34,19 @@ Auto-encoders that squeeze two numbers into one: R² → R → R², trained on s
 
 ![Test MSE after 20 epochs against the hidden width](comparisons/relu_width.png)
 
-| m | n | Parameters | Test MSE: start → after 20 epochs (lowest) |
+| m | n | Parameters | Test MSE: start → after 20 epochs |
 |---|---|---|---|
-| 0 | 1 | 11 | 1.075 → 0.996 (0.996) |
+| 0 | 1 | 11 | 1.075 → 0.996 |
 | 1 | 2 | 19 | 1.195 → 0.498 |
 | 2 | 4 | 35 | 1.119 → 0.339 |
 | 3 | 8 | 67 | 1.008 → 0.270 |
 | 4 | 16 | 131 | 1.190 → 0.220 |
 | 5 | 32 | 259 | 0.971 → 0.231 |
 | 6 | 64 | 515 | 1.067 → 0.211 |
-| 7 | 128 | 1,027 | 0.963 → 0.204 (0.202) |
-| 8 | 256 | 2,051 | 1.012 → 0.199 (0.197) |
+| 7 | 128 | 1,027 | 0.963 → 0.204 |
+| 8 | 256 | 2,051 | 1.012 → 0.199 |
 | 9 | 512 | 4,099 | 1.229 → 0.197 |
-| 10 | 1,024 | 8,195 | 1.009 → 0.208 (0.193) |
+| 10 | 1,024 | 8,195 | 1.009 → 0.208 |
 
 The runs and charts are in `runs/2026-12-10_17-50-15` (n = 1) to `runs/2026-12-10_18-03-38` (n = 1,024). The test MSE per epoch of all 11 runs in one chart ([comparisons/relu_width_curves.png](comparisons/relu_width_curves.png)):
 
