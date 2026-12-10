@@ -348,6 +348,48 @@ It took 14.9 minutes. Epochs 12, 16 and 17 took 51–60 s instead of about 41 s,
   - The encoder shifts barely moved (b between 0.9998 and 1.0012). Their δ changed by at most 0.018, which moves codes by at most 0.005 cells.
   - So the drift must come from the other encoder parameters. They changed by medians of about 0.003, but the unscaled ones (step 1.1, step 1.3's scales) are very sensitive near cell edges. I haven't isolated which ones cause it.
 
+## ReLU auto-encoder
+
+[relu_model.py](relu_model.py) defines a plain auto-encoder for comparison, with hidden width n:
+
+| Step | Encoder | Decoder |
+|---|---|---|
+| x.1 | affine R² → Rⁿ | affine R → Rⁿ |
+| x.2 | ReLU | ReLU |
+| x.3 | affine Rⁿ → R | affine Rⁿ → R² |
+
+- **Parameters:** 4n + 1 in the encoder and 4n + 2 in the decoder.
+- **Initialization:** PyTorch's default for `nn.Linear`, with seed 0.
+- **Training:** train.py trains it with `MODEL = "relu"` and `RELU_WIDTH = n`; both are recorded in `config.json`. Its code has no cell meaning, so "code in its cell" is left empty.
+
+### Width sweep: n = 1 to 1,024
+
+11 runs, n = 2^m for m = 0…10, each 20 epochs of 400 steps of Adam 1e-3 (batch 256, fresh Gaussian samples with seed 0), evaluated after every epoch on the 16,384 fixed test samples. Each run took 1.1–2.0 minutes. [analysis/relu_width.py](analysis/relu_width.py) collects them into [comparisons/relu_width.csv](comparisons/relu_width.csv) and the chart below.
+
+![Test MSE and share of reconstructions outside their cell against the hidden width](comparisons/relu_width.png)
+
+| m | n | Parameters | Test MSE: start → after 20 epochs (lowest) | Reconstruction in its cell |
+|---|---|---|---|---|
+| 0 | 1 | 11 | 1.075 → 0.996 (0.996) | 0.10% |
+| 1 | 2 | 19 | 1.195 → 0.498 | 3.31% |
+| 2 | 4 | 35 | 1.119 → 0.339 | 4.61% |
+| 3 | 8 | 67 | 1.008 → 0.270 | 3.74% |
+| 4 | 16 | 131 | 1.190 → 0.220 | 5.13% |
+| 5 | 32 | 259 | 0.971 → 0.231 | 2.81% |
+| 6 | 64 | 515 | 1.067 → 0.211 | 3.41% |
+| 7 | 128 | 1,027 | 0.963 → 0.204 (0.202) | 4.20% |
+| 8 | 256 | 2,051 | 1.012 → 0.199 (0.197) | 3.09% |
+| 9 | 512 | 4,099 | 1.229 → 0.197 | 3.36% |
+| 10 | 1,024 | 8,195 | 1.009 → 0.208 (0.193) | 2.81% |
+
+The runs and charts are in `runs/2026-12-10_17-50-15` (n = 1) to `runs/2026-12-10_18-03-38` (n = 1,024).
+
+- **n = 1 learns nothing useful:** 0.996 is about the MSE of always outputting (0, 0), which is 1.0.
+- **Width helps up to about n = 16.** Each doubling up to there lowers the MSE noticeably: 0.50, 0.34, 0.27, 0.22. Beyond that the MSE levels off at about 0.20, and 64 times more width (n = 16 → 1,024) gains only about 0.02.
+- **Most runs were still improving.** In 8 of the 11, the lowest test MSE came after the last epoch, so longer training would lower the values somewhat. The wider runs (n ≥ 128) fluctuate by about 0.01 between epochs.
+- **Comparison with the hand-made model:** about 0.20 is roughly 3 times the untrained exp-reciprocal model at a = 2¹⁰ (0.0695) and about 19 times the own-centre MSE (0.0104), which that model reaches untrained at a ≥ 2²⁴.
+- **The cells aren't learned:** only 3–5% of the reconstructions lie in their own cell of the 32×32 Gaussian-quantile grid. The ReLU auto-encoder finds a much coarser way to squeeze two numbers into one within 20 epochs.
+
 ## Requirements
 
 Python 3.12 with the packages in [requirements.txt](requirements.txt):
