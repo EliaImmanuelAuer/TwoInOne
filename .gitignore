@@ -17,3 +17,4 @@ data/
 
 # Third-party downloads for fashion_mnist/
 fashion_mnist/downloads/
+fashion_mnist/huggingface/model.safetensors

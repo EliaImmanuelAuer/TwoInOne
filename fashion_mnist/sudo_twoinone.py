@@ -92,28 +92,39 @@ def mse(model: nn.Module, x: np.ndarray, device) -> float:
     return squared_error / x.size
 
 
+def load_host() -> HostAE:
+    """The host weights, after checking their SHA-256; in eval mode."""
+    if hashlib.sha256(HOST_WEIGHTS.read_bytes()).hexdigest() != HOST_SHA256:
+        raise SystemExit(f"{HOST_WEIGHTS} does not have the expected SHA-256")
+    host = HostAE()
+    host.load_state_dict(torch.load(HOST_WEIGHTS, map_location="cpu", weights_only=True))
+    return host.eval()
+
+
+def code_statistics(host: HostAE, train: np.ndarray, device) -> tuple[torch.Tensor, torch.Tensor]:
+    """Mean and standard deviation of each host code value over the training images (CPU tensors)."""
+    host_gpu = copy.deepcopy(host).to(device)
+    with torch.no_grad():
+        codes = torch.cat([host_gpu.encoder(xb.reshape(len(xb), -1)).cpu() for xb in batches(train, device)])
+    return codes.double().mean(0).float(), codes.double().std(0).float()
+
+
 def main() -> None:
     sys.stdout.reconfigure(encoding="utf-8")
     run = Path(sys.argv[1]) if len(sys.argv) > 1 else DEFAULT_RUN
     device = torch_directml.device()
 
-    if hashlib.sha256(HOST_WEIGHTS.read_bytes()).hexdigest() != HOST_SHA256:
-        raise SystemExit(f"{HOST_WEIGHTS} does not have the expected SHA-256")
-    host = HostAE()
-    host.load_state_dict(torch.load(HOST_WEIGHTS, map_location="cpu", weights_only=True))
+    host = load_host()
     width = json.loads((run / "config.json").read_text())["relu_width"]
     two = relu_model.AutoEncoder(width)
     two.load_state_dict(torch.load(run / "model.pt", map_location="cpu", weights_only=True))
-    host.eval()
     two.eval()
 
     train = datasets.FashionMNIST(DATA_DIR, train=True, download=False).data.numpy().astype(np.float32) / 255
     test = datasets.FashionMNIST(DATA_DIR, train=False, download=False).data.numpy().astype(np.float32) / 255
 
+    mean, std = code_statistics(host, train, device)
     host_gpu = copy.deepcopy(host).to(device)
-    with torch.no_grad():
-        codes = torch.cat([host_gpu.encoder(xb.reshape(len(xb), -1)).cpu() for xb in batches(train, device)])
-    mean, std = codes.double().mean(0).float(), codes.double().std(0).float()
     print("host code on the training set: mean", np.round(mean.numpy(), 2))
     print("                               std ", np.round(std.numpy(), 2))
 
