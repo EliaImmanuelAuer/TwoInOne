@@ -2,7 +2,8 @@
 """TwoInOne: summary of the ReLU auto-encoder width sweep. Collects the runs in runs/ whose config.json has model
 "relu", 20 epochs, learning rate 1e-3 and evaluation after every epoch (the newest run per width), and writes
 comparisons/relu_width.csv and comparisons/relu_width.png: final and best test MSE and 1 - reconstruction in its cell
-against m (n = 2^m), on one log y-axis, with reference lines. Reads only the logs (no GPU).
+against m (n = 2^m), on one log y-axis, with reference lines; and comparisons/relu_width_curves.png: the test MSE per
+epoch of every run in one panel, coloured by width. Reads only the logs (no GPU).
 Usage: python analysis/relu_width.py
 """
 
@@ -12,7 +13,7 @@ import math
 import sys
 from pathlib import Path
 
-from matplotlib import rc_context
+from matplotlib import colormaps, rc_context
 from matplotlib.figure import Figure
 from matplotlib.ticker import FuncFormatter, LogLocator, NullFormatter
 
@@ -65,6 +66,60 @@ def collect() -> list[dict]:
 def plain(value: float, _pos=None) -> str:
     exponent = round(math.log10(value))
     return f"{value:.{max(0, -exponent)}f}" if -4 <= exponent <= 3 else f"1e{exponent}"
+
+
+def plot_curves(rows: list[dict]) -> None:
+    """Test MSE per epoch of every sweep run in one panel, log y-axis, colour from light (small n) to dark (large n)."""
+    curves = []
+    for r in rows:
+        with open(RUNS_DIR / r["run"] / "log.csv", newline="") as f:
+            log = list(csv.DictReader(f))
+        curves.append((r["n"], [int(e["epoch"]) for e in log], [float(e["test_mse"]) for e in log]))
+    ramp = colormaps["Blues"]
+    colors = [ramp(0.35 + 0.65 * k / max(1, len(curves) - 1)) for k in range(len(curves))]  # one hue, light -> dark
+    references = [(1.0, "always (0, 0): 1.0"), (0.069525, "exp-reciprocal model, untrained, a = 2^10: 0.0695")]
+    with rc_context(RC):
+        fig = Figure(figsize=(10, 6), dpi=150, facecolor=SURFACE)
+        ax = fig.add_subplot()
+        ax.set_facecolor(SURFACE)
+        for y, text in references:
+            ax.axhline(y, color=AXIS, linewidth=1, linestyle=(0, (4, 3)), zorder=1)
+            ax.annotate(text, (20, y), xytext=(0, 3), textcoords="offset points", ha="right", fontsize=8,
+                        color=TEXT_MUTED)
+        for (n, epochs, mse), color in zip(curves, colors):
+            ax.plot(epochs, mse, color=color, linewidth=1.8, marker="o", markersize=3, label=f"n = {n:,}", zorder=3,
+                    clip_on=False)
+        ax.set_yscale("log")
+        ax.set_ylim(0.05, 1.5)
+        ticks = [0.05, 0.07, 0.1, 0.15, 0.2, 0.3, 0.5, 0.7, 1.0, 1.5]
+        ax.set_yticks(ticks)
+        ax.yaxis.set_major_formatter(FuncFormatter(lambda v, _: f"{v:g}"))
+        ax.yaxis.set_minor_formatter(NullFormatter())
+        ax.yaxis.set_minor_locator(LogLocator(base=10, subs=()))
+        ax.set_xlim(0, 20)
+        ax.set_xticks(range(0, 21, 2))
+        ax.set_xlabel("Epoch (400 steps each; 0 = initialization)", color=TEXT_SECONDARY)
+        ax.set_ylabel("Test MSE (log scale)", color=TEXT_SECONDARY)
+        ax.grid(axis="y", which="major", color=GRIDLINE, linewidth=1)
+        ax.set_axisbelow(True)
+        for side in ("top", "right"):
+            ax.spines[side].set_visible(False)
+        for side in ("left", "bottom"):
+            ax.spines[side].set_color(AXIS)
+        ax.tick_params(which="both", colors=AXIS, labelcolor=TEXT_MUTED, length=0, pad=6)
+        legend = ax.legend(loc="upper left", bbox_to_anchor=(1.01, 1.0), frameon=False, borderaxespad=0,
+                           handlelength=2, title="hidden width")
+        legend.get_title().set_color(TEXT_SECONDARY)
+        for text in legend.get_texts():
+            text.set_color(TEXT_SECONDARY)
+        fig.suptitle("TwoInOne: ReLU auto-encoder, test MSE per epoch by hidden width", x=0.08, y=0.985, ha="left",
+                     fontsize=13, fontweight="semibold", color=TEXT_PRIMARY)
+        fig.text(0.08, 0.935, "R² → Rⁿ → ReLU → R → Rⁿ → ReLU → R²  ·  Adam 1e-3, batch 256, fresh Gaussian samples  ·  "
+                 "16,384 fixed test samples  ·  colour: n from light (1) to dark (1,024)", ha="left", va="top",
+                 fontsize=8.5, color=TEXT_SECONDARY)
+        fig.subplots_adjust(left=0.08, right=0.84, top=0.88, bottom=0.1)
+        fig.savefig(OUT_DIR / "relu_width_curves.png", facecolor=SURFACE, bbox_inches="tight", pad_inches=0.25)
+    print("saved", OUT_DIR / "relu_width_curves.png")
 
 
 def main() -> None:
@@ -126,6 +181,7 @@ def main() -> None:
               f"{r['best_epoch']}), reconstruction "
               f"in cell {100 * r['final_reconstruction_in_cell']:.2f}%")
     print("saved", OUT_DIR / "relu_width.png")
+    plot_curves(rows)
 
 
 if __name__ == "__main__":
