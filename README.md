@@ -386,7 +386,7 @@ The runs and charts are in `runs/2026-12-10_17-50-15` (n = 1) to `runs/2026-12-1
 
 - **n = 1 learns nothing useful:** 0.996 is about the MSE of always outputting (0, 0), which is 1.0.
 - **Width helps up to about n = 16.** Each doubling up to there lowers the MSE noticeably: 0.50, 0.34, 0.27, 0.22. Beyond that the MSE levels off at about 0.20, and 64 times more width (n = 16 → 1,024) gains only about 0.02.
-- **Most runs were still improving.** In 8 of the 11, the lowest test MSE came after the last epoch, so longer training would lower the values somewhat. The wider runs (n ≥ 128) fluctuate by about 0.01 between epochs.
+- **Most runs were still improving.** In 7 of the 11, the lowest test MSE came after the last epoch, so longer training would lower the values somewhat. The wider runs (n ≥ 128) fluctuate by about 0.01 between epochs.
 - **Comparison with the hand-made model:** about 0.20 is roughly 3 times the untrained exp-reciprocal model at a = 2¹⁰ (0.0695) and about 19 times the own-centre MSE (0.0104), which that model reaches untrained at a ≥ 2²⁴.
 - **The cells aren't learned:** only 3–5% of the reconstructions lie in their own cell of the 32×32 Gaussian-quantile grid. The ReLU auto-encoder finds a much coarser way to squeeze two numbers into one within 20 epochs.
 
