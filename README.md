@@ -382,7 +382,9 @@ It took 14.9 minutes. Epochs 12, 16 and 17 took 51–60 s instead of about 41 s,
 | 9 | 512 | 4,099 | 1.229 → 0.197 | 3.36% |
 | 10 | 1,024 | 8,195 | 1.009 → 0.208 (0.193) | 2.81% |
 
-The runs and charts are in `runs/2026-12-10_17-50-15` (n = 1) to `runs/2026-12-10_18-03-38` (n = 1,024).
+The runs and charts are in `runs/2026-12-10_17-50-15` (n = 1) to `runs/2026-12-10_18-03-38` (n = 1,024). The test MSE per epoch of all 11 runs in one chart ([comparisons/relu_width_curves.png](comparisons/relu_width_curves.png)):
+
+![Test MSE per epoch of the 11 ReLU runs, coloured by hidden width](comparisons/relu_width_curves.png)
 
 - **n = 1 learns nothing useful:** 0.996 is about the MSE of always outputting (0, 0), which is 1.0.
 - **Width helps up to about n = 16.** Each doubling up to there lowers the MSE noticeably: 0.50, 0.34, 0.27, 0.22. Beyond that the MSE levels off at about 0.20, and 64 times more width (n = 16 → 1,024) gains only about 0.02.
